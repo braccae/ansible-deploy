@@ -13,7 +13,10 @@ collections/ansible_collections/github/*
 __pycache__/
 *.py[cod]
 *$py.class
-inventory
+# Ansible inventory: host/group vars carry credentials and stay local; the
+# host topology in hosts.yml is versioned.
+inventory/*
+!inventory/hosts.yml
 
 # C extensions
 *.so
