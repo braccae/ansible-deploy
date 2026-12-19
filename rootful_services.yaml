@@ -7,12 +7,35 @@
     restore: false
 
   tasks:
-    - name: Install trilium Notes
-      when: ansible_hostname in ['pong']
+    - name: Install Central DB (the-freezer, chuck)
+      when: ansible_hostname in ['the-freezer', 'chuck']
       vars:
-        user: apps
-        user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-        uid: "{{ user_data.uid }}"
-        gid: "{{ user_data.gid }}"
-        ts_proxykey: "{{ secrets.tailscale_proxykey }}"
-      ansible.builtin.include_tasks: files/services/trilium-next/tasks/install.yaml
+        central_db_mongo: "{{ ansible_hostname == 'the-freezer' }}"
+      ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml
+
+    - name: Install Proxy (the-freezer, chuck)
+      when: ansible_hostname in ['the-freezer', 'chuck']
+      vars:
+        proxy_appdata_root: /var/home/proxy/appdata
+        proxy_caddy_in_pod: true
+        proxy_pod_owns_volumes: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_caddy_resolv: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_crowdsec: true
+        proxy_crowdsec_appdata: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_pod_dns: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_cf_tunnel: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_cf_tunnel_pants: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_caddyfile_dropins: true
+      ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml
+
+    - name: Install Proxy - standalone Caddy (likes-it-cold)
+      when: ansible_hostname == 'likes-it-cold'
+      ansible.builtin.include_tasks: files/services/proxy/tasks/install-caddy.yml
+
+    - name: Install Technitium (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        technitium_publish_ips:
+          - 10.16.0.174
+          - 127.0.0.1
+      ansible.builtin.include_tasks: files/services/technitium/tasks/install.yaml
