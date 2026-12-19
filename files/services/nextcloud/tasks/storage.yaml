@@ -17,6 +17,7 @@
       register: nc_btrfs_tmp
 
     - name: Mount btrfs top-level (subvolid=5)
+      when: nc_btrfs_tmp.path is defined
       ansible.builtin.command:
         argv:
           - mount
@@ -28,6 +29,7 @@
       register: nc_btrfs_mount
 
     - name: Create @ncdata-podman subvolume if missing
+      when: nc_btrfs_tmp.path is defined
       ansible.builtin.command:
         argv:
           - btrfs
@@ -38,7 +40,7 @@
 
   always:
     - name: Unmount btrfs top-level
-      when: nc_btrfs_mount is defined and nc_btrfs_mount.rc == 0
+      when: nc_btrfs_mount is defined and nc_btrfs_mount.rc | default(1) == 0
       ansible.builtin.command:
         argv:
           - umount
@@ -46,7 +48,7 @@
       changed_when: false
 
     - name: Remove temporary mount point
-      when: nc_btrfs_tmp is defined
+      when: nc_btrfs_tmp.path is defined
       ansible.builtin.file:
         path: "{{ nc_btrfs_tmp.path }}"
         state: absent
@@ -56,7 +58,7 @@
   ansible.builtin.file:
     path: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
     state: directory
-    mode: '0755'
+    mode: '0750'
 
 - name: Read UUID of cached-data_main
   become: true
@@ -95,7 +97,7 @@
 
 - name: Mount Nextcloud data when not already mounted
   become: true
-  when: nc_data_mountpoint.rc != 0
+  when: nc_data_mountpoint.rc | default(0) != 0
   ansible.builtin.command:
     argv:
       - mount
@@ -138,6 +140,8 @@
   changed_when: false
 
 - name: Verify vm.max_map_count is at least 262144
+  # The sysctl above is a command and is skipped in check mode.
+  when: nc_max_map_count.stdout | default("") != ""
   ansible.builtin.assert:
     that:
       - nc_max_map_count.stdout | int >= 262144

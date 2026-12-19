@@ -59,6 +59,20 @@
     group: "{{ user }}"
     mode: '755'
 
+- name: Template tsnsrv Quadlet
+  become: true
+  vars:
+    service_name: openwebui
+    tsnsrv_name: ai
+    tsnsrv_tags: "-tag tag:app -tag tag:service"
+    internal_port: 8080
+  ansible.builtin.template:
+    src: quadlets/tsnsrv.container.j2
+    dest: "/var/home/{{ user }}/.config/containers/systemd/openwebui/openwebui-tsnsrv.container"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
 - name: Ensure Appdir - config
   become: true
   # when: user != 'root'
@@ -142,6 +156,14 @@
             owner: "{{ user }}"
             group: "{{ user }}"
             mode: '644'
+      rescue:
+        # The live config can be hand-edited and invalid JSON; leave it
+        # untouched rather than aborting the rest of the deployment.
+        - name: Warn about invalid mcp-config.json
+          ansible.builtin.debug:
+            msg: >-
+              /var/home/{{ user }}/appdata/openwebui/mcpo/mcp-config.json is
+              not valid JSON; the default MCP servers were not merged.
 
 
 - name: Set Fact - DB url
@@ -163,6 +185,24 @@
   containers.podman.podman_secret:
     name: openwebui_secret_key
     data: "{{ secret_key }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - OAuth client secret
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: openwebui_oauth_client_secret
+    data: "{{ openwebui.secrets.OAUTH_CLIENT_SECRET }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - ts proxykey
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: ts_proxykey
+    data: "{{ ts_proxykey }}"
     state: present
     skip_existing: false
 

@@ -1,0 +1,41 @@
+---
+# Rootless install for the Bluesky feed generator as user `apps` on chuck.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Bsky Feed Quadlet
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/tv-from-bsky-feed.container
+    dest: "/var/home/{{ user }}/.config/containers/systemd/tv-from-bsky-feed.container"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
+# appdata/bsky-feed-from-tv/data is created by the container and owned by
+# the mapped subuid; only the env file is managed here.
+
+- name: Template Bsky Feed env
+  become: true
+  ansible.builtin.template:
+    src: ../config/env
+    dest: "/var/home/{{ user }}/appdata/bsky-feed-from-tv/env"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0600'
+
+- name: Start Bsky Feed
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: tv-from-bsky-feed.service
+    state: started

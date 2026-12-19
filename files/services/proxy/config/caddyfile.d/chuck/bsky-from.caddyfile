@@ -1,0 +1,3 @@
+bsky-from.pants.place {
+    reverse_proxy localhost:8000
+}

@@ -1,106 +1,100 @@
 ---
+# Installs the reverse proxy (Caddy + Crowdsec + Cloudflare tunnels).
+#
+# Parameters, set by the calling playbook (defaults in parentheses):
+#   proxy_appdata_root     (/var/home/proxy/appdata) or /var/appdata
+#   proxy_caddy_in_pod     (true)  caddy joins proxy.pod; false => Network=host
+#   proxy_pod_owns_volumes (true)  proxy.pod carries the caddy/crowdsec mounts
+#   proxy_caddy_resolv     (false) mount resolv.conf into caddy (the-freezer)
+#   proxy_crowdsec         (true)  deploy the crowdsec container
+#   proxy_crowdsec_appdata (false) bind crowdsec appdata (vs /var/log only)
+#   proxy_pod_dns          (false) pin DNS servers on the pod (the-freezer)
+#   proxy_cf_tunnel        (false) deploy the main Cloudflare tunnel
+#   proxy_cf_tunnel_pants  (false) deploy the pants.place Cloudflare tunnel
 - name: Ensure quadlet Folder
   become: true
   ansible.builtin.file:
     dest: /etc/containers/systemd/proxy
     owner: root
     group: root
+    mode: '0755'
+    state: directory
+
+- name: Template proxy Quadlets
+  become: true
+  vars:
+    proxy_quadlets: >-
+      {{ ['proxy.pod', 'caddy.container']
+         + (['crowdsec.container'] if proxy_crowdsec | default(true) else [])
+         + (['cf_tunnel.container'] if proxy_cf_tunnel | default(false) else [])
+         + (['cf_tunnel_pants.container'] if proxy_cf_tunnel_pants | default(false) else []) }}
+  ansible.builtin.template:
+    src: "files/services/proxy/quadlets/{{ item }}"
+    dest: "/etc/containers/systemd/proxy/{{ item }}"
+    owner: root
+    group: root
     mode: '0644'
-    state: directory
+  loop: "{{ proxy_quadlets }}"
 
-- name: Copy crowdsec
-  become: true
-  ansible.builtin.copy:
-    src: files/services/proxy/quadlets/crowdsec.container
-    dest: /etc/containers/systemd/proxy/crowdsec.container
-    owner: root
-    group: root
-    mode: '644'
-
-- name: Copy caddy
-  become: true
-  ansible.builtin.copy:
-    src: files/services/proxy/quadlets/caddy.container
-    dest: /etc/containers/systemd/proxy/caddy.container
-    owner: root
-    group: root
-    mode: '644'
-
-- name: Copy pod
-  become: true
-  ansible.builtin.copy:
-    src: files/services/proxy/quadlets/proxy.pod
-    dest: /etc/containers/systemd/proxy/proxy.pod
-    owner: root
-    group: root
-    mode: '644'
-
-- name: Create Data Folder
+- name: Create Caddy Folders
   become: true
   ansible.builtin.file:
-    dest: /var/home/proxy/appdata/crowdsec/data
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/{{ item }}"
     owner: proxy
     group: proxy
     mode: '775'
     state: directory
+  loop:
+    - config
+    - data
+    - caddyfile.d
 
-- name: Create Config Folder
+- name: Create Caddy resolv.conf
+  when: proxy_caddy_resolv | default(false)
+  become: true
+  ansible.builtin.copy:
+    content: |
+      nameserver 1.1.1.1
+      nameserver 1.0.0.1
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/resolv.conf"
+    owner: proxy
+    group: proxy
+    mode: '0644'
+
+- name: Sync Caddyfile drop-ins
+  when: proxy_caddyfile_dropins | default(false)
+  become: true
+  ansible.builtin.copy:
+    src: "files/services/proxy/config/caddyfile.d/{{ ansible_hostname }}/"
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/caddyfile.d/"
+    directory_mode: '0775'
+
+- name: Create Crowdsec Folders
+  when: proxy_crowdsec | default(true)
   become: true
   ansible.builtin.file:
-    dest: /var/home/proxy/appdata/crowdsec/config
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/{{ item }}"
     owner: proxy
     group: proxy
     mode: '775'
     state: directory
+  loop:
+    - data
+    - config
+    - acquis.d
 
-- name: Create acquis.d Folder
-  become: true
-  ansible.builtin.file:
-    dest: /var/home/proxy/appdata/crowdsec/acquis.d
-    owner: proxy
-    group: proxy
-    mode: '775'
-    state: directory
-
-- name: Copy acquis.yaml
+- name: Copy crowdsec acquis.yaml
+  when: proxy_crowdsec | default(true)
   become: true
   ansible.builtin.copy:
     src: files/services/proxy/config/crowdsec/crowdsec_aquis.yml
-    dest: /var/home/proxy/appdata/crowdsec/acquis.yaml
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.yaml"
     owner: proxy
     group: proxy
     mode: '775'
-
-- name: Create Caddyfile Folder
-  become: true
-  ansible.builtin.file:
-    dest: /var/home/proxy/appdata/caddy/caddyfile.d
-    owner: proxy
-    group: proxy
-    mode: '775'
-    state: directory
-
-- name: Create Config Folder
-  become: true
-  ansible.builtin.file:
-    dest: /var/home/proxy/appdata/caddy/config
-    owner: proxy
-    group: proxy
-    mode: '775'
-    state: directory
-
-- name: Create Data Folder
-  become: true
-  ansible.builtin.file:
-    dest: /var/home/proxy/appdata/caddy/data
-    owner: proxy
-    group: proxy
-    mode: '775'
-    state: directory
 
 - name: Add Secret - admin email
   become: true
-  # become_user: proxy
   containers.podman.podman_secret:
     name: admin_email
     data: "{{ secrets.admin_email }}"
@@ -109,7 +103,6 @@
 
 - name: Add Secret - cloudflare api token
   become: true
-  # become_user: proxy
   containers.podman.podman_secret:
     name: caddy_cf_api_token
     data: "{{ caddy.secrets.CF_API_TOKEN }}"
@@ -117,6 +110,7 @@
     skip_existing: false
 
 - name: Add Secret - crowdsec api key
+  when: proxy_crowdsec | default(true)
   become: true
   containers.podman.podman_secret:
     name: crowdsec_api_key
@@ -124,37 +118,38 @@
     state: present
     skip_existing: false
 
-- name: Start proxy.pod
+- name: Add Secret - cloudflare tunnel token
+  when: proxy_cf_tunnel | default(false)
   become: true
-  ansible.builtin.systemd_service:
-    daemon_reload: true
-    name: proxy-pod.service
-    state: "started"
+  containers.podman.podman_secret:
+    name: cf_tunnel_token
+    data: "{{ cloudflare.secrets.TUNNEL_TOKEN }}"
+    state: present
+    skip_existing: false
 
-# - name: Wait for Crowdsec API to be ready
-#   ansible.builtin.wait_for:
-#     host: localhost
-#     port: 8080
-#     delay: 5
-#     timeout: 120
-#     state: started
-#     search_regex: ".*"
+- name: Add Secret - cloudflare tunnel token (pants.place)
+  when: proxy_cf_tunnel_pants | default(false)
+  become: true
+  containers.podman.podman_secret:
+    name: cf_tunnel_token_pants
+    data: "{{ cloudflare.secrets.TUNNEL_TOKEN_PANTS }}"
+    state: present
+    skip_existing: false
 
-# - name: Register Bouncer in Crowdsec
-#   become: true
-#   containers.podman.podman_container_exec:
-#     name: systemd-crowdsec
-#     argv:
-#       - cscli
-#       - bouncers
-#       - add
-#       - caddy-bouncer
-#       - --key
-#       - "{{ caddy.secrets.CROWDSEC_API_KEY }}"
-#   register: result
-#   failed_when: result.rc != 0 and not (result.rc == 1 and 'already exists' in result.stderr)
+- name: Check whether firewalld is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - firewalld
+  register: proxy_firewalld
+  changed_when: false
+  failed_when: false
+  check_mode: false
 
 - name: Allow http in Public Zone
+  when: proxy_firewalld.stdout == 'active'
+  become: true
   ansible.posix.firewalld:
     state: enabled
     zone: public
@@ -163,6 +158,8 @@
     permanent: true
 
 - name: Allow http2 in Public Zone
+  when: proxy_firewalld.stdout == 'active'
+  become: true
   ansible.posix.firewalld:
     state: enabled
     zone: public
@@ -171,9 +168,18 @@
     permanent: true
 
 - name: Allow https in Public Zone
+  when: proxy_firewalld.stdout == 'active'
+  become: true
   ansible.posix.firewalld:
     state: enabled
     zone: public
     service: "https"
     immediate: true
     permanent: true
+
+- name: Start proxy
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: "{{ 'proxy-pod.service' if proxy_caddy_in_pod | default(true) else 'caddy.service' }}"
+    state: "started"

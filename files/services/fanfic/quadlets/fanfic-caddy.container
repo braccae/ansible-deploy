@@ -1,0 +1,25 @@
+[Unit]
+Description=Caddy reverse proxy for Fanfic stack
+
+[Container]
+ContainerName=fanfic-caddy
+Image=ghcr.io/braccae/caddy:latest
+AutoUpdate=registry
+LogDriver=journald
+GroupAdd=190
+Pod=fanfic.pod
+Exec=caddy run --config /config/caddyfile --adapter caddyfile
+Volume=%h/appdata/fanfiction-subscription-getter/caddy/config:/config:z
+Volume=%h/appdata/fanfiction-subscription-getter/caddy/data:/data:z
+HealthCmd=curl -f -s -o /dev/null http://localhost/healthz
+HealthInterval=10s
+HealthTimeout=20s
+HealthRetries=3
+HealthStartPeriod=60s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

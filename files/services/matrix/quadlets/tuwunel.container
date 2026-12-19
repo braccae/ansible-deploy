@@ -1,0 +1,39 @@
+[Unit]
+Description=Tuwunel Matrix homeserver
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=ghcr.io/matrix-construct/tuwunel:latest
+AutoUpdate=registry
+ContainerName=tuwunel
+Pod=matrix.pod
+Environment=TUWUNEL_CONFIG=/etc/tuwunel/tuwunel.toml
+
+Volume=%h/appdata/matrix/tuwunel/config/tuwunel.toml:/etc/tuwunel/tuwunel.toml:ro,z
+Volume=%h/appdata/matrix/tuwunel/data:/var/lib/tuwunel:z
+Volume=%h/appdata/matrix/tuwunel/backups:/var/lib/tuwunel-backups:z
+
+Secret=matrix_oidc_client_secret,type=mount,target=/run/secrets/oidc_client_secret,mode=0400
+# Tuwunel refuses open registration without either a token or an email stage.
+# Reuse the existing matrix_registration_token; OIDC provisioning is unaffected.
+Secret=matrix_registration_token,type=env,target=TUWUNEL_REGISTRATION__TOKEN
+
+# A first-boot database migration must not be killed part way. Set both the
+# podman stop timeout and the systemd stop deadline.
+PodmanArgs=--stop-timeout=1800
+
+# Podman does not read the OCI healthcheck field, so declare the image's probe
+# here. Exec form is required because the image has no shell.
+HealthCmd=["/usr/bin/tuwunel", "--health-check"]
+HealthInterval=30s
+HealthTimeout=15s
+HealthStartPeriod=1800s
+HealthRetries=3
+
+[Service]
+Restart=always
+TimeoutStopSec=1830
+
+[Install]
+WantedBy=default.target

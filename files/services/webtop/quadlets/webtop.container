@@ -1,0 +1,21 @@
+[Unit]
+Description=Webtop KDE - AMD GPU Wayland
+After=network-online.target
+
+[Container]
+Image=lscr.io/linuxserver/webtop:fedora-kde
+# Image=lscr.io/linuxserver/steam:latest
+Pod=webtop.pod
+AddDevice=/dev/dri:/dev/dri
+
+Environment=PIXELFLUX_WAYLAND=true
+Environment=DRINODE=/dev/dri/renderD128
+Environment=DRI_NODE=/dev/dri/renderD128
+
+Environment=PUID=1000
+Environment=PGID=1000
+Environment=TZ=America/New_York
+Environment=SUBFOLDER=/
+
+# [Install]
+# WantedBy=default.target

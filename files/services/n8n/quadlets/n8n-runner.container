@@ -5,7 +5,7 @@ Requires=podman-user-wait-network-online.service
 
 [Container]
 AutoUpdate=registry
-Image=docker.io/n8nio/runners
+Image=ghcr.io/braccae/n8n-runner:latest
 Pod=n8n.pod
 ; User={{ uid }}:{{ gid }}
 ; UserNS=keep-id:uid={{ uid }},gid={{ gid }}

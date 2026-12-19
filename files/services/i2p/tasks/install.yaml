@@ -1,0 +1,63 @@
+---
+# Rootful i2p border router (i2p.pod + i2p.container).
+# The optional tailscale sidecar (i2p-net) is deployed when i2p_net=true.
+- name: Ensure i2p quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: /etc/containers/systemd/i2p
+    owner: root
+    group: root
+    mode: '0755'
+    state: directory
+
+- name: Copy i2p Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/etc/containers/systemd/i2p/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - i2p.pod
+    - i2p.container
+
+- name: Copy i2p tailscale sidecar
+  when: i2p_net | default(false)
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/i2p-net.container
+    dest: /etc/containers/systemd/i2p/i2p-net.container
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Add Secret - i2p tailscale key
+  when: i2p_net | default(false)
+  become: true
+  containers.podman.podman_secret:
+    name: i2p_tskey
+    data: "{{ i2p.secrets.TS_AUTHKEY }}"
+    state: present
+    skip_existing: false
+
+# i2pd data is written by the container's uid 100; do not chown it back.
+- name: Ensure Appdata - i2p
+  become: true
+  ansible.builtin.file:
+    dest: "/var/appdata/i2p/{{ item.path }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+    state: directory
+  loop:
+    - { path: i2pd, owner: 100, mode: '0777' }
+    - { path: i2phome, owner: root, mode: '0755' }
+    - { path: i2ptorrents, owner: root, mode: '0755' }
+
+- name: Start i2p pod
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: i2p-pod.service
+    state: started

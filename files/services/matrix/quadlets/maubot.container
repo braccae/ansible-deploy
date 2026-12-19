@@ -1,0 +1,27 @@
+[Unit]
+Description=maubot Matrix bot host
+After=matrix-pod.service postgres.service
+Requires=matrix-pod.service
+
+[Container]
+Image=dock.mau.dev/maubot/maubot:v0.6.0
+ContainerName=maubot
+Pod=matrix.pod
+Volume=%h/appdata/matrix/maubot:/data:z
+
+# The image's run.sh chowns /data and /var/log to $UID:$GID and then
+# su-execs to that user. 0:0 inside the rootless userns maps to apps:apps on
+# the host, so config.yaml and the SQLite files stay editable without
+# podman-unshare gymnastics.
+Environment=UID=0
+Environment=GID=0
+Environment=TZ=UTC
+
+[Service]
+# The first start copies the example config and exits 0 on purpose. Do not
+# restart on that clean exit; it would loop until systemd gives up.
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

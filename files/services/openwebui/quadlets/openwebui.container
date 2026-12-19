@@ -10,10 +10,21 @@ Pod=openwebui.pod
 
 # Environment=OLLAMA_BASE_URL=http://ollama:11434
 Environment=WEBUI_URL={{ base_url }}
-
+Environment=ENV=dev
+Environment=ENABLE_API_KEYS=true
 Secret=openwebui_secret_key,type=env,target=WEBUI_SECRET_KEY
 Secret=openwebui_db_url,type=env,target=PGVECTOR_DB_URL
 # Environment=WEBUI_SECRET_KEY=
+
+Environment=OAUTH_CLIENT_ID="{{ openwebui.vars.OAUTH_CLIENT_ID }}"
+Secret=openwebui_oauth_client_secret,type=env,target=OAUTH_CLIENT_SECRET
+Environment=OAUTH_PROVIDER_NAME="{{ openwebui.vars.OAUTH_PROVIDER_NAME }}"
+Environment=OPENID_PROVIDER_URL="{{ openwebui.vars.OPENID_PROVIDER_URL }}"
+Environment=OPENID_REDIRECT_URI="{{ openwebui.vars.OPENID_REDIRECT_URI }}"
+Environment=ENABLE_OAUTH_SIGNUP="true"
+Environment=ENABLE_LOGIN_FORM="false"
+Environment=ENABLE_PASSWORD_AUTH="false"
+Environment=OAUTH_MERGE_ACCOUNTS_BY_EMAIL="true"
 
 Volume=%h/appdata/openwebui/config:/app/backend/data:z
 

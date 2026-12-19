@@ -1,0 +1,23 @@
+[Unit]
+Description=Valkey cache for Matrix Hookshot
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=docker.io/valkey/valkey:8-alpine
+AutoUpdate=registry
+ContainerName=valkey
+Pod=matrix.pod
+Volume=%h/appdata/matrix/valkey/data:/data:z
+
+HealthCmd=valkey-cli ping
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=5s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

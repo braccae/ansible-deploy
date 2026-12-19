@@ -1,0 +1,10 @@
+https://livekit.pants.place {
+    @lk_jwt path /sfu/get* /healthz* /get_token* /delegate_delayed_leave*
+    handle @lk_jwt {
+        reverse_proxy 127.0.0.1:8091
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:7880
+    }
+}

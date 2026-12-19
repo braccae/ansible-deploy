@@ -9,9 +9,7 @@ AutoUpdate=registry
 
 # Environment=DATABASE_URL=postgresql://[[user]:[password]@]host[:port][/database]
 # Secret=vaultwarden_db,type=env,target=DATABASE_URL
-# Pod=vaultwarden.pod
-
-Volume=%h/appdata/vaultwarden:/data:Z
+Pod=vaultwarden.pod
 
 [Service]
 Restart=always

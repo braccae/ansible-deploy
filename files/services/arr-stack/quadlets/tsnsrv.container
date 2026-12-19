@@ -1,0 +1,17 @@
+[Unit]
+Description=tailscale connection for the arr-stack
+Requires=podman-user-wait-network-online.service
+
+[Container]
+Image=ghcr.io/boinkor-net/tsnsrv:latest
+AutoUpdate=registry
+Exec=-name arr-stack -stateDir /ts -authkeyPath /run/secrets/ts_proxykey -tsnetVerbose=false -tag tag:app http://127.0.0.1:80
+Secret=ts_proxykey
+Pod=arr-stack.pod
+Volume=ts-arr-stack:/ts:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

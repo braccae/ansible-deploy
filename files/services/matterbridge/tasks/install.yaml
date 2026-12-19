@@ -9,14 +9,15 @@
     group: "{{ user }}"
     mode: '755'
 
-- name: Ensure Config Directory
+- name: Ensure Config exists
   become: true
-  ansible.builtin.file:
-    dest: "/var/home/{{ user }}/appdata/matterbridge/"
-    state: directory
+  ansible.builtin.copy:
+    dest: "/var/home/{{ user }}/appdata/matterbridge.toml"
+    content: ""
+    force: false
     owner: "{{ user }}"
     group: "{{ user }}"
-    mode: '755'
+    mode: '0600'
 
 # - name: Add config
 #   become: true

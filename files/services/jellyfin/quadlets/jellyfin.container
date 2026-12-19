@@ -5,15 +5,16 @@ Description=jellyfin
 Image=docker.io/jellyfin/jellyfin:latest
 AutoUpdate=registry
 PublishPort=8096:8096/tcp
-UserNS=keep-id
+#UserNS=keep-id
 AddDevice=/dev/dri/:/dev/dri/
 Volume=%h/appdata/jellyfin:/config:Z
 Volume=%h/.cache/jellyfin:/cache:Z
-Volume=/mnt/HDD/Media:/media:z,ro
+Volume=/mnt/HDD/Media:/media
 
 [Service]
 # Inform systemd of additional exit status
 SuccessExitStatus=0 143
+TimeoutStartSec=1800
 
 [Install]
 # Start by default on boot

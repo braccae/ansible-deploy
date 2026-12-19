@@ -1,0 +1,4 @@
+"https://db.homelabb.cc" {
+	log
+	reverse_proxy "localhost:8080"
+}

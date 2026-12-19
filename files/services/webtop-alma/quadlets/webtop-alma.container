@@ -1,0 +1,61 @@
+# User quadlet for the Alma webtop. Install it as a rootless Podman unit:
+#
+#   install -m 0644 webtop-alma.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now webtop-alma.service
+#
+# Published-port mode: pasta forwards 127.0.0.1:30000 on the host to port 3000
+# inside the container. The container starts at boot under the lingering user
+# and restarts if it exits.
+[Unit]
+Description=Webtop Alma Container (KDE Plasma + Selkies)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=webtop-alma
+Image=ghcr.io/braccae/webtop-alma:latest
+AutoUpdate=registry
+# Pasta egress with a stable container address. The host port is published by
+# pasta in front of the same namespace.
+Network=pasta:--ns-ifname=eth0,--address=192.0.2.2,--netmask=24,--gateway=192.0.2.1
+PublishPort=0.0.0.0:30000:3000
+DNS=192.168.8.1
+# DNS=9.9.9.9
+# GPU render node for capture/encode. Remove for software rendering.
+AddDevice=/dev/dri
+# FUSE for AppImages (fusermount is setuid; the container root needs SYS_ADMIN).
+AddDevice=/dev/fuse
+# TUN for WireGuard clients (Tailscale, Cloudflare WARP).
+AddDevice=/dev/net/tun
+# CEF/Chromium (Steam, Discover, Flatpak apps) needs more than podman's 64 MB
+# /dev/shm.
+ShmSize=1g
+AddCapability=SYS_ADMIN
+AddCapability=NET_ADMIN
+# Flatpak/bwrap needs to create namespaces; the default seccomp/label/unmask
+# settings block mounting /proc and devpts inside the sandbox.
+SecurityLabelDisable=true
+SeccompProfile=unconfined
+PodmanArgs=--hostname=webtop --systemd=always --security-opt=unmask=all
+# PidsLimit headroom for a KDE session with a browser. webtop.service also sets
+# TasksMax=infinity so systemd does not cap the session at 15% of this value.
+PidsLimit=16384
+# bootc layout: the image is read-only, /home is a symlink to /var/home, and
+# only /var and /etc are writable. Persist exactly those two. Do not mount a
+# separate /home volume: it shadows /var/home and breaks the layout.
+Volume=webtop-alma-var:/var
+Volume=webtop-alma-etc:/etc
+
+Secret=webtop_cf_turn_id,type=env,target=CF_TURN_ID
+Secret=webtop_cf_turn_key,type=env,target=CF_TURN_KEY
+Environment=SELKIES_BASIC_AUTH=false
+
+[Service]
+Restart=always
+RestartSec=2
+TimeoutStartSec=900
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

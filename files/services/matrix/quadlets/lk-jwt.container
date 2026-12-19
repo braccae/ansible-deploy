@@ -1,0 +1,26 @@
+[Unit]
+Description=LiveKit JWT authorization service for MatrixRTC
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=ghcr.io/element-hq/lk-jwt-service:latest
+ContainerName=lk-jwt
+Pod=matrix.pod
+
+Environment=LIVEKIT_JWT_BIND=:8091
+Environment=LIVEKIT_URL=wss://livekit.pants.place
+Environment=LIVEKIT_FULL_ACCESS_HOMESERVERS=pants.place
+Environment=LIVEKIT_LOG_LEVEL=info
+Environment=LIVEKIT_CAN_UPDATE_OWN_METADATA=true
+Environment=LIVEKIT_CAN_PUBLISH_DATA=true
+Environment=LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS=60
+
+Secret=matrix_livekit_key,type=env,target=LIVEKIT_KEY
+Secret=matrix_livekit_secret,type=env,target=LIVEKIT_SECRET
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

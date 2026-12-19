@@ -1,0 +1,24 @@
+[Unit]
+Description=Fanfiction stack pod
+
+[Pod]
+PodName=fanfic
+UserNS=keep-id
+PodmanArgs=--sysctl=net.ipv4.ip_unprivileged_port_start=0
+
+# Caddy HTTP reverse proxy (TLS terminated upstream)
+PublishPort=8001:80
+# AutomatedFanfic (Subscriptions) direct WebUI
+PublishPort=8081:8081
+# Calibre-Web-NextGen (Subscriptions) direct WebUI
+PublishPort=8083:8083
+# Calibre-Web-NextGen (Feeds) direct WebUI
+PublishPort=8084:8084
+# Dashy direct WebUI
+PublishPort=21897:8080
+
+Volume=/var/mnt/HDD/Media/Books/Fanfiction/Subscriptions:/mnt/subscriptions:z
+Volume=/var/mnt/HDD/Media/Books/Fanfiction/Feeds:/mnt/feeds:z
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,37 @@
+[Unit]
+Description=PostgreSQL for maubot plugin databases and future bridges
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=docker.io/library/postgres:18-alpine
+ContainerName=postgres
+Pod=matrix.pod
+
+Environment=POSTGRES_USER=maubot
+Environment=POSTGRES_DB=maubot
+Environment=POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
+Secret=matrix_postgres_password,type=mount,target=/run/secrets/postgres_password,mode=0400
+
+# PostgreSQL 18 moved PGDATA to /var/lib/postgresql/18/docker and changed the
+# image volume to /var/lib/postgresql. Mount the parent, not .../data, or the
+# data lands in an anonymous volume and disappears when the container is
+# recreated. For postgres:17-alpine, use
+#   Volume=%h/appdata/matrix/postgres/data:/var/lib/postgresql/data:z
+Volume=%h/appdata/matrix/postgres/data:/var/lib/postgresql:z
+
+# Give the server time for a clean shutdown when the pod is stopped.
+StopTimeout=30
+
+# 5432 stays pod-local: maubot and any bridges reach it on 127.0.0.1:5432.
+HealthCmd=pg_isready -U maubot -d maubot
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

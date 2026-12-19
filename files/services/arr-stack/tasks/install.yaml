@@ -1,0 +1,76 @@
+---
+# Rootless install for the Arr stack (lidarr, prowlarr, radarr, sonarr,
+# bazarr, caddy, deemix, tailscale sidecar) as user `media` on the-freezer.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/arr-stack"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Arr Stack Quadlets
+  become: true
+  ansible.builtin.template:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/arr-stack/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - arr-stack.pod
+    - bazarr.container
+    - caddy.container
+    - deemix.container
+    - lidarr.container
+    - prowlarr.container
+    - radarr.container
+    - sonarr.container
+    - tsnsrv.container
+
+- name: Ensure Appdata directories
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '750'
+    state: directory
+  loop:
+    - arr-stack/caddy/config
+    - arr-stack/caddy/data
+    - arr-stack/dashy
+    - arr-stack/lidarr
+    - arr-stack/prowlarr
+    - arr-stack/radarr
+    - arr-stack/sonarr
+    - deemix
+
+- name: Add Secret - Arr Stack DB password
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: arr-stack-db-pass
+    data: "{{ arr_stack.secrets.DB_PASS }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - ts proxykey
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: ts_proxykey
+    data: "{{ secrets.tailscale_proxykey }}"
+    state: present
+    skip_existing: false
+
+- name: Start Arr Stack pod
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: arr-stack-pod
+    state: "started"

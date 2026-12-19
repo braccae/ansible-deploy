@@ -1,0 +1,50 @@
+[Unit]
+Description=Matrix stack (Tuwunel, LiveKit, eturnal, ntfy, Unbound, Valkey, Hookshot, maubot, mautrix-discord, mautrix-gmessages)
+After=podman-user-wait-network-online.service
+Wants=podman-user-wait-network-online.service
+
+[Pod]
+PodName=matrix
+Network=pasta
+
+# Every container in the pod resolves through the pod-local Unbound.
+DNS=127.0.0.1
+DNSOption=ndots:1
+
+# Tuwunel's OIDC discovery goes through the host Caddy, which fixes the
+# Authentik double-slash discovery path. This entry applies to the whole pod;
+# no other container uses auth.pants.place.
+AddHost=auth.pants.place:host-gateway
+
+# Caddy reaches these on host loopback; they are never exposed publicly.
+PublishPort=127.0.0.1:8008:8008
+PublishPort=127.0.0.1:7880:7880
+PublishPort=127.0.0.1:8091:8091
+PublishPort=127.0.0.1:8085:8085
+PublishPort=127.0.0.1:5555:5555
+
+# maubot management UI, reached through Caddy on host loopback.
+PublishPort=127.0.0.1:29316:29316
+
+# matrix-hookshot webhooks and widgets, reached through Caddy on host loopback.
+PublishPort=127.0.0.1:9000:9000
+PublishPort=127.0.0.1:9002:9002
+
+# mautrix-discord appservice listener. Caddy uses this for direct media at
+# discord-media.pants.place; Tuwunel reaches the same listener inside the pod.
+PublishPort=127.0.0.1:29334:29334
+
+# Public WebRTC / TURN ports. 5555 is loopback-only and feeds eturnal's
+# TURNS-over-443 path through Caddy L4.
+PublishPort=3478:3478/tcp
+PublishPort=3478:3478/udp
+PublishPort=7881:7881/tcp
+PublishPort=50100-50200:50100-50200/udp
+PublishPort=52000-52199:52000-52199/udp
+
+# Unbound needs :53 inside the pod without running as host root. If this is
+# rejected by your Podman version, set User=0 in unbound.container instead.
+PodmanArgs=--sysctl=net.ipv4.ip_unprivileged_port_start=0
+
+[Install]
+WantedBy=default.target

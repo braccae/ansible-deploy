@@ -1,0 +1,23 @@
+[Unit]
+Description=Music Manager
+Requires=
+
+[Container]
+Image=ghcr.io/linuxserver-labs/prarr:lidarr-plugins
+AutoUpdate=registry
+Pod=arr-stack.pod
+
+Environment=LIDARR__POSTGRES__HOST={{ central_db_host | default("10.8.10.60") }}
+Environment=LIDARR__POSTGRES__PORT=5432
+Environment=LIDARR__POSTGRES__USER=arr-stack
+Environment=LIDARR__POSTGRES__MAINDB=app_lidarr_main
+Environment=LIDARR__POSTGRES__LOGDB=app_lidarr_log
+Secret=arr-stack-db-pass,type=env,target=LIDARR__POSTGRES__PASSWORD
+
+Environment=LIDARR__SERVER__URLBASE=/app/lidarr
+
+Volume=%h/appdata/arr-stack/lidarr:/config:z
+
+
+[Install]
+WantedBy=default.target

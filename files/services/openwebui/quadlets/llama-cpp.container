@@ -10,7 +10,7 @@ Environment=LLAMA_ARG_HF_REPO={{ embedding_model }}
 Environment=LLAMA_ARG_ALIAS={{ embedding_model }}
 Environment=LLAMA_ARG_HOST=0.0.0.0
 Environment=LLAMA_ARG_PORT=6418
-Exec=--server --jinja
+Exec=--server --jinja --embedding
 Image=ghcr.io/ggml-org/llama.cpp:full-vulkan
 AutoUpdate=registry
 PodmanArgs=--cpu-shares 512

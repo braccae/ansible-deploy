@@ -14,8 +14,8 @@ Environment=EXT_PORT=49573
 
 # data volume for i2p
 Volume=/var/appdata/i2p/i2pd:/home/i2pd/data:z
-# Volume=/var/appdata/i2p/i2phome:/i2p/.i2p:z
-# Volume=/var/appdata/i2p/i2ptorrents:/i2psnark:z
+Volume=/var/appdata/i2p/i2phome:/i2p/.i2p:z
+Volume=/var/appdata/i2p/i2ptorrents:/i2psnark:z
 
 # HealthCmd=/healthcheck
 # HealthInterval=30s

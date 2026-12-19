@@ -1,0 +1,45 @@
+https://matrix.pants.place {
+    encode zstd gzip
+
+    # Element embedded in Nextcloud (cloud.pants.place) and a homepage client
+    # (pants.place) need to load Tuwunel's login/OIDC pages in an iframe.
+    # "+" appends a second CSP so Tuwunel's nonce-based script-src is kept.
+    header -X-Frame-Options
+    header +Content-Security-Policy "frame-ancestors 'self' https://pants.place https://*.pants.place"
+
+    # Matrix Hookshot widgets. The app serves its frontend and API below
+    # /widgetapi and /modules; uri strip_prefix removes only the public
+    # /hookshot prefix before forwarding to the pod.
+    handle /hookshot/widgetapi/* {
+        uri strip_prefix /hookshot
+        reverse_proxy 127.0.0.1:9002
+    }
+    handle /hookshot/modules/* {
+        uri strip_prefix /hookshot
+        reverse_proxy 127.0.0.1:9002
+    }
+
+    # Matrix Hookshot inbound webhooks, including generic webhooks and any
+    # future GitHub/GitLab/Jira endpoints. URL prefix: /hookshot/webhook/
+    handle /hookshot/* {
+        uri strip_prefix /hookshot
+        reverse_proxy 127.0.0.1:9000
+    }
+
+    # maubot's UI and management API. Mutually exclusive handles keep the
+    # rest of the hostname on Continuwuity.
+    handle /_matrix/maubot* {
+        reverse_proxy 127.0.0.1:29316
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8008
+    }
+}
+
+# This site exists so Caddy obtains and manages a certificate for
+# turn.pants.place. Actual TURN traffic never reaches this HTTP handler: the
+# global layer4 listener wrapper intercepts TLS for this SNI first and proxies
+# it to eturnal's PROXY-protocol TURN listener.
+https://turn.pants.place {
+    respond "OK" 200
+}

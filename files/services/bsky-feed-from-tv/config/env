@@ -1,0 +1,16 @@
+# Environment for the Bluesky feed generator (tv-from-bsky-feed).
+# Rendered from inventory; see the upstream publish_feed.py docs.
+HOSTNAME={{ bsky_feed.vars.HOSTNAME | default('') }}
+FEED_URI={{ bsky_feed.vars.FEED_URI | default('') }}
+RECORD_NAME={{ bsky_feed.vars.RECORD_NAME | default('') }}
+DISPLAY_NAME={{ bsky_feed.vars.DISPLAY_NAME | default('') }}
+DESCRIPTION={{ bsky_feed.vars.DESCRIPTION | default('') }}
+AVATAR_PATH={{ bsky_feed.vars.AVATAR_PATH | default('') }}
+SERVICE_DID={{ bsky_feed.vars.SERVICE_DID | default('') }}
+ACCEPTS_INTERACTIONS={{ bsky_feed.vars.ACCEPTS_INTERACTIONS | default('') }}
+IS_VIDEO_FEED={{ bsky_feed.vars.IS_VIDEO_FEED | default('') }}
+IGNORE_REPLY_POSTS={{ bsky_feed.vars.IGNORE_REPLY_POSTS | default('') }}
+JETSTREAM_URL={{ bsky_feed.vars.JETSTREAM_URL | default('') }}
+MAX_POSTS_COUNT={{ bsky_feed.vars.MAX_POSTS_COUNT | default('') }}
+HANDLE={{ bsky_feed.vars.HANDLE | default('') }}
+PASSWORD={{ bsky_feed.secrets.PASSWORD }}

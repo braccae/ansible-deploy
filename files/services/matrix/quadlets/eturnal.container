@@ -1,0 +1,29 @@
+[Unit]
+Description=eturnal STUN/TURN server for LiveKit
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=ghcr.io/processone/eturnal:1.12.3
+ContainerName=eturnal
+Pod=matrix.pod
+
+# The image runs as uid 9000. The config contains no secrets; the shared
+# secret is supplied through ETURNAL_SECRET__FILE from a Podman secret.
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+Environment=ETURNAL_SECRET__FILE=/run/secrets/eturnal_secret
+# relay_ipv4_addr is set explicitly in eturnal.yml; skip the external STUN
+# autodetection probe.
+Environment=STUN_SERVICE=false
+Volume=%h/appdata/matrix/eturnal/eturnal.yml:/etc/eturnal.yml:ro,z
+Secret=matrix_livekit_turn_secret,type=mount,target=/run/secrets/eturnal_secret,mode=0444
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

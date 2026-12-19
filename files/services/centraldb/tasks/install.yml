@@ -42,7 +42,7 @@
     dest: /var/home/db/appdata/postgres/data
     owner: db
     group: db
-    mode: '755'
+    mode: '0700'
     state: directory
 
 - name: Create Appdata Folders - Influx
@@ -64,7 +64,7 @@
         state: directory
 
 - name: Create Appdata Folder - Mongo
-  when: ansible_hostname != 'cold-war'
+  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
   become: true
   ansible.builtin.file:
     dest: /var/home/db/appdata/mongo
@@ -92,7 +92,7 @@
     skip_existing: false
 
 - name: Add Podman Secret - Mongo
-  when: ansible_hostname != 'cold-war'
+  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
   become: true
   # become_user: db
   containers.podman.podman_secret:
@@ -122,7 +122,7 @@
     creates: /etc/credstore.encrypted/centraldb/postgres
 
 - name: Add Systemd Secret - Central DB Mongo
-  when: ansible_hostname != 'cold-war'
+  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
   become: true
   ansible.builtin.shell:
     executable: /bin/bash

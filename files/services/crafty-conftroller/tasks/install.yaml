@@ -1,0 +1,57 @@
+---
+# Rootless install for Crafty Controller + tailscale sidecar as `apps`.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/crafty"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Crafty Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/crafty/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - crafty.pod
+    - crafty.container
+    - crafty-net.container
+
+- name: Ensure Appdata directories
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/minecraft/crafty/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+  loop:
+    - config
+    - servers
+    - hdd/backups
+    - hdd/logs
+    - hdd/import
+
+- name: Add Secret - Crafty tailscale key
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: crafty_tskey
+    data: "{{ crafty.secrets.TSKEY }}"
+    state: present
+    skip_existing: false
+
+- name: Start Crafty pod
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: crafty-pod
+    state: "started"

@@ -1,0 +1,21 @@
+[Unit]
+Description=cloudflare Tunnel Daemon (pants.place)
+After=network-online.target
+Requires=network-online.target
+
+[Container]
+# The tunnel token is a secret: it is injected as TUNNEL_TOKEN from a podman
+# secret instead of being written into the unit file.
+Exec=tunnel --no-autoupdate run
+Image=docker.io/cloudflare/cloudflared:latest
+AutoUpdate=registry
+Network=host
+Secret=cf_tunnel_token_pants,type=env,target=TUNNEL_TOKEN
+Pod=proxy.pod
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=multi-user.target

@@ -1,9 +1,17 @@
 [Unit]
-Description=Webtop container shit
+Description=Crafty Minecraft Server Manger
+After=podman-user-wait-network-online.service
 
 [Pod]
-PublishPort=3000:3000
-PublishPort=3001:3001
+PodName=webtop.pod
 
-[Install]
-WantedBy=default.target
+
+PublishPort=3000:3000
+HostName=webtop
+
+
+Volume=webtop-ts:/var/lib/tailscale:Z
+Volume=%h/appdata/webtop:/config
+
+# [Install]
+# WantedBy=default.target

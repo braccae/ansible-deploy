@@ -1,0 +1,22 @@
+[Unit]
+Description=mautrix-gmessages Matrix bridge
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=dock.mau.dev/mautrix/gmessages:latest
+AutoUpdate=registry
+ContainerName=mautrix-gmessages
+Pod=matrix.pod
+
+# Rootless UID/GID 0 maps to apps:apps on the host, so the bridge's startup
+# script can own and update /data without podman-unshare gymnastics.
+Environment=UID=0
+Environment=GID=0
+Volume=%h/appdata/matrix/gmessages:/data:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=Caddy
+
+[Container]
+Image=ghcr.io/braccae/caddy:latest
+AutoUpdate=registry
+LogDriver=journald
+GroupAdd=190
+Pod=arr-stack.pod
+
+Exec=caddy run --config /config/caddyfile --adapter caddyfile
+
+Volume=%h/appdata/arr-stack/caddy/config:/config:z
+Volume=%h/appdata/arr-stack/caddy/data:/data:z
+
+HealthCmd=curl -f -s -o /dev/null http://localhost/healthz
+HealthInterval=10s
+HealthTimeout=20s
+HealthRetries=3
+HealthStartPeriod=60s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

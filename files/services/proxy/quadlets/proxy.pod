@@ -4,18 +4,27 @@ Description=Reverse Proxy and web server powered by caddy
 [Pod]
 
 Network=host
+{% if proxy_pod_owns_volumes | default(true) %}
+{% if proxy_crowdsec_appdata | default(false) %}
+
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/config:/etc/crowdsec:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.d:/etc/crowdsec/acquis.d:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/data:/var/lib/crowdsec/data:z
+{% endif %}
+
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config:/config:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/data:/data:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/caddyfile.d/:/caddyfile.d:z
+Volume=/etc/ssl/certs/tailscale:/data/tailscale:z
+{% endif %}
+{% if proxy_pod_dns | default(false) %}
+DNS=1.1.1.1
+DNS=1.0.0.1
+{% endif %}
+
 # PublishPort=8181:8080
 # PublishPort=6161:6060
-
-# Volume=/var/home/proxy/appdata/crowdsec/config:/etc/crowdsec:z
-# Volume=/var/home/proxy/appdata/crowdsec/acquis.d:/etc/crowdsec/acquis.d:z
-# Volume=/var/home/proxy/appdata/crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:z
-# Volume=/var/home/proxy/appdata/crowdsec/data:/var/lib/crowdsec/data:z
-
-# Volume=/var/home/proxy/appdata/caddy/config:/config:z
-# Volume=/var/home/proxy/appdata/caddy/data:/data:z
-# Volume=/var/home/proxy/appdata/caddy/caddyfile.d/:/caddyfile.d:z
-# Volume=/etc/ssl/certs/tailscale:/data/tailscale:z
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,47 @@
+---
+# Rootless install for Jellyfin as a service user.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Jellyfin Quadlet
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/jellyfin.container
+    dest: "/var/home/{{ user }}/.config/containers/systemd/jellyfin.container"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
+- name: Ensure Appdata - Jellyfin
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/jellyfin"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0700'
+    state: directory
+
+- name: Ensure Cache - Jellyfin
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.cache/jellyfin"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0755'
+    state: directory
+
+- name: Start Jellyfin
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: jellyfin.service
+    state: started

@@ -1,0 +1,23 @@
+[Unit]
+Description=Indexer Manager
+Requires=
+
+[Container]
+Image=lscr.io/linuxserver/prowlarr:latest
+AutoUpdate=registry
+Pod=arr-stack.pod
+
+Environment=PROWLARR__POSTGRES__HOST={{ central_db_host | default("10.8.10.60") }}
+Environment=PROWLARR__POSTGRES__PORT=5432
+Environment=PROWLARR__POSTGRES__USER=arr-stack
+Environment=PROWLARR__POSTGRES__MAINDB=app_prowlarr_main
+Environment=PROWLARR__POSTGRES__LOGDB=app_prowlarr_log
+Secret=arr-stack-db-pass,type=env,target=PROWLARR__POSTGRES__PASSWORD
+
+Environment=PROWLARR__SERVER__URLBASE=/app/prowlarr
+
+Volume=%h/appdata/arr-stack/prowlarr:/config:z
+
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=AutomatedFanfic (Feeds)
+After=fanfic-inbox.service
+Requires=fanfic-inbox.service
+
+[Container]
+ContainerName=fanfic-aff-feeds
+Image=docker.io/mrtyton/automated-ffdl:latest
+AutoUpdate=registry
+Pod=fanfic.pod
+Volume=%h/appdata/fanfiction-subscription-getter/automatedfanfic-feeds/config:/config:Z
+Volume=%h/appdata/fanfiction-subscription-getter/automatedfanfic/config:/shared-config:ro,z
+Volume=%h/appdata/fanfiction-subscription-getter/automatedfanfic-feeds/data:/data:Z
+Environment=HOME=/data
+EnvironmentFile=%h/appdata/fanfiction-subscription-getter/secrets/aff.env
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

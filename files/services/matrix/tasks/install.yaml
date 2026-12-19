@@ -1,0 +1,127 @@
+---
+# Rootless install for the Matrix stack (tuwunel, bridges, LiveKit, ntfy,
+# hookshot, maubot, valkey, unbound, postgres) as user `apps` on chuck.
+#
+# Runtime configuration (tuwunel.toml, livekit.yaml, ntfy/server.yml,
+# unbound.conf, ...) lives in appdata and is not managed by this repo.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/matrix"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Matrix Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/matrix/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - matrix.pod
+    - tuwunel.container
+    - postgres.container
+    - valkey.container
+    - unbound.container
+    - ntfy.container
+    - hookshot.container
+    - maubot.container
+    - mautrix-discord.container
+    - mautrix-gmessages.container
+    - eturnal.container
+    - livekit.container
+    - lk-jwt.container
+
+# Modes mirror the host. Secret-bearing dirs are 0700. valkey/data is left
+# to the container (it is owned by the mapped subuid).
+- name: Ensure Appdata directories
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/matrix/{{ item.path }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: "{{ item.mode }}"
+    state: directory
+  loop:
+    - { path: tuwunel/config, mode: '0700' }
+    - { path: tuwunel/data, mode: '0750' }
+    - { path: tuwunel/backups, mode: '0700' }
+    - { path: postgres/data, mode: '0750' }
+    - { path: unbound/config, mode: '0750' }
+    - { path: ntfy/config, mode: '0750' }
+    - { path: ntfy/data, mode: '0750' }
+    - { path: hookshot, mode: '0700' }
+    - { path: maubot, mode: '0750' }
+    - { path: discord, mode: '0755' }
+    - { path: gmessages, mode: '0755' }
+    - { path: eturnal, mode: '0750' }
+    - { path: livekit/config, mode: '0750' }
+    - { path: lk-jwt, mode: '0750' }
+
+- name: Add Secret - Matrix registration token
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_registration_token
+    data: "{{ matrix.secrets.REGISTRATION_TOKEN }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Matrix OIDC client secret
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_oidc_client_secret
+    data: "{{ matrix.secrets.OIDC_CLIENT_SECRET }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Matrix LiveKit key
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_livekit_key
+    data: "{{ matrix.secrets.LIVEKIT_KEY }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Matrix LiveKit secret
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_livekit_secret
+    data: "{{ matrix.secrets.LIVEKIT_SECRET }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Matrix LiveKit TURN secret
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_livekit_turn_secret
+    data: "{{ matrix.secrets.LIVEKIT_TURN_SECRET }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Matrix postgres password
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: matrix_postgres_password
+    data: "{{ matrix.secrets.POSTGRES_PASSWORD }}"
+    state: present
+    skip_existing: false
+
+- name: Start Matrix pod
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: matrix-pod
+    state: "started"

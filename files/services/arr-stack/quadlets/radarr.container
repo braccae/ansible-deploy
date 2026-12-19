@@ -1,0 +1,22 @@
+[Unit]
+Description=Movie Manager
+Requires=
+
+[Container]
+Image=lscr.io/linuxserver/radarr:latest
+AutoUpdate=registry
+Pod=arr-stack.pod
+
+Environment=RADARR__POSTGRES__HOST={{ central_db_host | default("10.8.10.60") }}
+Environment=RADARR__POSTGRES__PORT=5432
+Environment=RADARR__POSTGRES__USER=arr-stack
+Environment=RADARR__POSTGRES__MAINDB=app_radarr_main
+Environment=RADARR__POSTGRES__LOGDB=app_radarr_log
+Secret=arr-stack-db-pass,type=env,target=RADARR__POSTGRES__PASSWORD
+
+Environment=RADARR__SERVER__URLBASE=/app/radarr
+
+Volume=%h/appdata/arr-stack/radarr:/config:z
+
+[Install]
+WantedBy=default.target

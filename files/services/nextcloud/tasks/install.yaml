@@ -101,7 +101,7 @@
     dest: /var/home/{{ user }}/appdata/nextcloud/postgres
     owner: "{{ user }}"
     group: "{{ user }}"
-    mode: '0750'
+    mode: '0700'
     state: directory
 
 - name: Copy Postgres init SQL for Euro-Office

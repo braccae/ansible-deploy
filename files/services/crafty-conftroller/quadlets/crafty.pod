@@ -15,7 +15,7 @@ HostName=mc
 
 Volume=%h/appdata/minecraft/crafty/hdd/backups:/crafty/backups:z
 Volume=%h/appdata/minecraft/crafty/hdd/logs:/crafty/logs:z
-Volume=%h/appdata/minecraft/crafty/servers:/crafty/servers:z
+Volume=%h/appdata/minecraft/crafty/servers:/crafty/servers
 Volume=%h/appdata/minecraft/crafty/config:/crafty/app/config:z
 Volume=%h/appdata/minecraft/crafty/hdd/import:/crafty/import:z
 
