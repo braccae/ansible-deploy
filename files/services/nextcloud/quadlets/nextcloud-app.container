@@ -1,7 +1,7 @@
 [Unit]
 Description=Nextcloud 35 application (FrankenPHP)
-Requires=podman-user-wait-network-online.service
-After=nextcloud-valkey.service nextcloud-rabbitmq.service
+Requires=podman-user-wait-network-online.service nextcloud-postgres.service
+After=nextcloud-postgres.service nextcloud-valkey.service nextcloud-rabbitmq.service
 
 [Container]
 ; Floating major channel. Target production version is Nextcloud 35.0.4;
@@ -19,9 +19,10 @@ Pod=nextcloud.pod
 ; writable as uid 33 and a relabel would break the AIO-compatible data.
 Volume=/var/srv/nextcloud/data:/mnt/ncdata
 
-; --- Database (central Postgres) - fill at cutover ---
-Environment=POSTGRES_HOST=CHANGE_ME_POSTGRES_HOST
-Environment=POSTGRES_DB=CHANGE_ME_POSTGRES_DB
+; --- Database (Postgres in this pod for the dev stack) ---
+; config.php dbhost => 127.0.0.1:5432
+Environment=POSTGRES_HOST=127.0.0.1
+Environment=POSTGRES_DB=nextcloud
 Environment=POSTGRES_USER=CHANGE_ME_POSTGRES_USER
 Environment=POSTGRES_PASSWORD=CHANGE_ME_POSTGRES_PASSWORD
 

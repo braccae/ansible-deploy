@@ -1,7 +1,7 @@
 [Unit]
 Description=Euro-Office nginx proxy
-Requires=podman-user-wait-network-online.service
-After=nextcloud-eurooffice-docservice.service
+Requires=podman-user-wait-network-online.service nextcloud-postgres.service
+After=nextcloud-postgres.service nextcloud-eurooffice-docservice.service
 
 [Container]
 Image=ghcr.io/euro-office/cluster-docs:9.3.7

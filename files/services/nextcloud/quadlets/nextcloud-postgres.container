@@ -1,0 +1,42 @@
+[Unit]
+Description=Nextcloud Postgres (host-db for the dev stack)
+Requires=podman-user-wait-network-online.service
+
+[Container]
+; Official PostgreSQL 18. 19 is the planned upgrade; pin by digest for prod.
+Image=docker.io/library/postgres:18-alpine
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; In-pod only: no PublishPort, 5432 stays inside the pod network namespace.
+; Run as the pod keep-id target (33), which is the host service user, so the
+; pgdata bind mount created by install.yaml (owned by that user, 0750) is
+; writable.
+User=33:33
+
+; Keep the data directory at the path mounted below (the 18 image may default
+; PGDATA elsewhere).
+Environment=PGDATA=/var/lib/postgresql/data
+Environment=POSTGRES_USER=nextcloud
+Environment=POSTGRES_PASSWORD=CHANGE_ME_POSTGRES_PASSWORD
+Environment=POSTGRES_DB=nextcloud
+
+; DO NOT move this under /var/srv/nextcloud/data: that tree is the Nextcloud
+; data dir and gets restored/replaced at cutover.
+Volume=%h/appdata/nextcloud/postgres:/var/lib/postgresql/data:z
+
+; Euro-Office database/role bootstrap; runs only when pgdata is empty.
+Volume=%h/appdata/nextcloud/postgres-init:/docker-entrypoint-initdb.d:ro,z
+
+HealthCmd=pg_isready -U nextcloud
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

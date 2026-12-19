@@ -12,9 +12,11 @@ rewrite is needed.
 files/services/nextcloud/
 ├── README.md
 ├── config/
-│   └── nextcloud.caddyfile            # nc-dev / office-dev staging vhosts
+│   ├── nextcloud.caddyfile            # nc-dev / office-dev staging vhosts
+│   └── postgres-init.sql              # Euro-Office DB/role bootstrap (first init)
 ├── quadlets/
 │   ├── nextcloud.pod                 # publishes 127.0.0.1:8080, 8088, 9205, 7867
+│   ├── nextcloud-postgres.container  # postgres:18-alpine, :5432 in-pod only
 │   ├── nextcloud-app.container       # ghcr.io/braccae/nextcloud:35, FrankenPHP :8080
 │   ├── nextcloud-valkey.container    # valkey 8-alpine, :6379, named volume
 │   ├── nextcloud-rabbitmq.container  # rabbitmq 4-alpine, :5672, named volume
@@ -52,6 +54,22 @@ task expects the same variables as n8n:
 The `nextcloud` service user (uid/gid 2900, linger enabled) is registered in
 `inventory/group_vars/all.yml` under `service_users`.
 
+## Database
+
+`central-db` is being decommissioned. The new direction is a **host-db**
+Postgres instance on each physical host, shared by that host's applications
+(performance for the external-pull backup method).
+
+- For now: the official `docker.io/library/postgres:18-alpine` runs inside the
+  Nextcloud pod as `nextcloud-postgres.container` for the dev restore.
+  PostgreSQL 19 is the planned upgrade.
+- Later: switch to the shared host-db service once it exists.
+- Nextcloud `config.php`: `dbhost` => `127.0.0.1:5432` for the dev stack.
+- pgdata is `%h/appdata/nextcloud/postgres`, never inside
+  `/var/srv/nextcloud/data` (that tree is restored/replaced).
+- `config/postgres-init.sql` creates the `eurooffice` role and database; the
+  Postgres entrypoint only runs it when pgdata is first initialized.
+
 ## Open values (CHANGE_ME)
 
 ### Owner decisions
@@ -63,8 +81,9 @@ The `nextcloud` service user (uid/gid 2900, linger enabled) is registered in
 
 ### Secrets
 
-- Central Postgres host/db/user/password for Nextcloud.
-- Central Postgres (18) host/db/user/password for Euro-Office.
+- Postgres password for the `nextcloud` superuser and the `eurooffice` role
+  (`config/postgres-init.sql`).
+- Nextcloud DB user/password (`POSTGRES_USER`/`POSTGRES_PASSWORD`).
 - Valkey `requirepass` password (shared by Nextcloud, notify_push).
 - RabbitMQ default user/password and vhost (leading `/`).
 - Nextcloud admin user/password (first install only; remove afterwards).
@@ -83,6 +102,7 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
   (`docservice`, `converter`, `proxy`) and env names must be confirmed against
   the image docs.
 - `notify_push` and `whiteboard` image names/tags are unconfirmed.
+- `postgres:18-alpine` is pinned; PostgreSQL 19 is the planned upgrade.
 - `imaginary`, `clamav`, `rabbitmq`, `valkey`, `exporter` use upstream tags.
 
 ### Euro-Office
@@ -91,7 +111,7 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
   quadlet and place the `.ttf` files in `%h/appdata/nextcloud/fonts`.
 - `nextcloud-eurooffice-schema-init.container` applies
   `/schema/createdb.sql` after a `pg_isready` loop; the `eurooffice` database
-  and user must already exist in Postgres.
+  and role are created by `config/postgres-init.sql` on first Postgres init.
 
 ## Design notes
 
@@ -106,7 +126,12 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
 - **Container name**: no `ContainerName=` is set, so Quadlet generates
   `systemd-nextcloud-app`; the cron unit execs that name.
 - **Ports**: only 8080, 8088, 9205 and 7867 are published on loopback.
-  Everything else stays inside the pod network namespace.
+  Everything else stays inside the pod network namespace (including Postgres
+  5432).
+- **Postgres**: runs as uid 33 (the pod keep-id target, i.e. the host service
+  user) so the pgdata bind mount owned by the service user is writable.
+  `PGDATA=/var/lib/postgresql/data` is pinned to match the mounted volume,
+  since the 18 image may default elsewhere.
 - **Storage**: `tasks/storage.yaml` ensures the `@ncdata-podman` btrfs
   subvolume on `/dev/mapper/cached-data_main` (temporary `subvolid=5` mount),
   the fstab entry

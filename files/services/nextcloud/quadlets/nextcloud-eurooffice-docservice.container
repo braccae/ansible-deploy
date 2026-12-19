@@ -1,7 +1,7 @@
 [Unit]
 Description=Euro-Office document service
-Requires=podman-user-wait-network-online.service
-After=nextcloud-eurooffice-schema-init.service nextcloud-rabbitmq.service
+Requires=podman-user-wait-network-online.service nextcloud-postgres.service
+After=nextcloud-postgres.service nextcloud-eurooffice-schema-init.service nextcloud-rabbitmq.service
 
 [Container]
 Image=ghcr.io/euro-office/cluster-docs:9.3.7
@@ -16,7 +16,7 @@ Exec=docservice
 
 Environment=COMPANY_NAME=euro-office
 Environment=DB_TYPE=postgres
-Environment=DB_HOST=CHANGE_ME_POSTGRES_HOST
+Environment=DB_HOST=127.0.0.1
 Environment=DB_PORT=5432
 Environment=DB_NAME=eurooffice
 Environment=DB_USER=CHANGE_ME_EUROOFFICE_DB_USER
