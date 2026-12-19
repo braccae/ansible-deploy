@@ -1,0 +1,24 @@
+[Unit]
+Description=Nextcloud ClamAV antivirus
+Requires=podman-user-wait-network-online.service
+
+[Container]
+Image=docker.io/clamav/clamav:stable
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :3310 inside the pod (never published).
+Volume=nextcloud-clamav-db:/var/lib/clamav
+
+HealthCmd=clamdcheck.sh || exit 1
+HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=120s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

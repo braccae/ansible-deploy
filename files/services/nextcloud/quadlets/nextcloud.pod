@@ -1,0 +1,22 @@
+[Unit]
+Description=Nextcloud pod (FrankenPHP, Valkey, RabbitMQ, Euro-Office, supporting services)
+After=podman-user-wait-network-online.service
+
+[Pod]
+; Rootless mapping: the host user appears as www-data (33) inside the pod, so
+; /srv/nextcloud/data keeps its host ownership and needs no :U/:Z relabeling.
+; NOTE: podman rejects --userns per container once a container joins a pod
+; ("cannot set user namespace mode when joining pod"), so keep-id lives here
+; instead of on nextcloud-app.container.
+UserNS=keep-id:uid=33,gid=33
+
+; Only these loopback ports are published. Everything else (Postgres client,
+; Valkey 6379, RabbitMQ 5672, Euro-Office 8000, imaginary 9000, whiteboard 3002,
+; clamav 3310) stays pod-internal.
+PublishPort=127.0.0.1:8080:8080
+PublishPort=127.0.0.1:8088:8088
+PublishPort=127.0.0.1:9205:9205
+PublishPort=127.0.0.1:7867:7867
+
+[Install]
+WantedBy=default.target

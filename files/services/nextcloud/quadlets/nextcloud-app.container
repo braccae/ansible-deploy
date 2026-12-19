@@ -1,0 +1,72 @@
+[Unit]
+Description=Nextcloud 35 application (FrankenPHP)
+Requires=podman-user-wait-network-online.service
+After=nextcloud-valkey.service nextcloud-rabbitmq.service
+
+[Container]
+; Floating major channel. Target production version is Nextcloud 35.0.4;
+; pin a digest or 35.0.4 tag before the Phase 3 cutover.
+Image=ghcr.io/braccae/nextcloud:35
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :8080 inside the pod. nextcloud.pod publishes 127.0.0.1:8080.
+; UserNS=keep-id:uid=33,gid=33 is set on nextcloud.pod (podman rejects it here).
+; Quadlet names this container systemd-nextcloud-app (used by nextcloud-cron.service).
+
+; Nextcloud data. Same in-container path as Nextcloud AIO so no SQL path rewrite
+; is needed. NO :U and NO :Z: the pod's keep-id mapping already makes this
+; writable as uid 33 and a relabel would break the AIO-compatible data.
+Volume=/srv/nextcloud/data:/mnt/ncdata
+
+; --- Database (central Postgres) - fill at cutover ---
+Environment=POSTGRES_HOST=CHANGE_ME_POSTGRES_HOST
+Environment=POSTGRES_DB=CHANGE_ME_POSTGRES_DB
+Environment=POSTGRES_USER=CHANGE_ME_POSTGRES_USER
+Environment=POSTGRES_PASSWORD=CHANGE_ME_POSTGRES_PASSWORD
+
+; --- Valkey / Redis - fill at cutover ---
+Environment=REDIS_HOST=127.0.0.1
+Environment=REDIS_HOST_PORT=6379
+Environment=REDIS_HOST_PASSWORD=CHANGE_ME_VALKEY_PASSWORD
+
+; --- RabbitMQ - fill at cutover (leading slash in the vhost) ---
+Environment=RABBITMQ_URL=amqp://CHANGE_ME_RABBITMQ_USER:CHANGE_ME_RABBITMQ_PASSWORD@127.0.0.1:5672/CHANGE_ME_RABBITMQ_VHOST
+
+; --- Trusted domains / reverse proxy - fill at cutover ---
+Environment=NEXTCLOUD_TRUSTED_DOMAINS=CHANGE_ME_NEXTCLOUD_DOMAIN
+Environment=TRUSTED_PROXIES=127.0.0.1
+Environment=OVERWRITEHOST=CHANGE_ME_NEXTCLOUD_DOMAIN
+Environment=OVERWRITEPROTOCOL=https
+Environment=OVERWRITECLUSTERWIP=127.0.0.1
+
+; --- First install only (remove after the admin exists) ---
+Environment=NEXTCLOUD_ADMIN_USER=CHANGE_ME_ADMIN_USER
+Environment=NEXTCLOUD_ADMIN_PASSWORD=CHANGE_ME_ADMIN_PASSWORD
+
+; --- PHP limits ---
+Environment=PHP_MEMORY_LIMIT=1G
+Environment=PHP_UPLOAD_LIMIT=16G
+
+; --- In-pod integrations: configure in Nextcloud at cutover ---
+; imaginary:   http://127.0.0.1:9000
+; whiteboard:  http://127.0.0.1:3002
+; notify_push: http://127.0.0.1:7867
+; clamav:      127.0.0.1:3310
+; Euro-Office: http://127.0.0.1:8088
+; Optional php.ini / config.php bind mount:
+; Volume=%h/appdata/nextcloud/config:/var/www/html/config:z
+
+HealthCmd=curl -fsS http://127.0.0.1:8080/status.php >/dev/null || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=120s
+HealthOnFailure=kill
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

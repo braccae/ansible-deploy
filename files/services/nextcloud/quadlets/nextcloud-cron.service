@@ -1,0 +1,12 @@
+[Unit]
+Description=Nextcloud background jobs (cron.php)
+After=nextcloud-app.service
+
+[Service]
+Type=oneshot
+; Quadlet names the app container systemd-nextcloud-app (no ContainerName is
+; set in nextcloud-app.container), so exec against that generated name.
+ExecStart=/usr/bin/podman exec systemd-nextcloud-app php -f /var/www/html/cron.php
+
+; Intentionally no [Install]: this unit stays stopped until the Phase 3
+; cutover. nextcloud-cron.timer is the only intended entry point.

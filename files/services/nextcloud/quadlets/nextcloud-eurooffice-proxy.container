@@ -1,0 +1,30 @@
+[Unit]
+Description=Euro-Office nginx proxy
+Requires=podman-user-wait-network-online.service
+After=nextcloud-eurooffice-docservice.service
+
+[Container]
+Image=ghcr.io/euro-office/cluster-docs:9.3.7
+Pod=nextcloud.pod
+
+; Runs as the documentserver user so the shared cache volume is 101:101.
+User=101:101
+
+; nginx listens on :8088 inside the pod; nextcloud.pod publishes
+; 127.0.0.1:8088. CHANGE_ME: confirm the cluster-docs proxy role entrypoint
+; and the nginx listen port.
+Exec=proxy
+
+Environment=COMPANY_NAME=euro-office
+Environment=DOCSERVICE_HOST=127.0.0.1
+Environment=DOCSERVICE_PORT=8000
+
+; Shared 101:101 cache, also mounted by docservice and converter.
+Volume=nextcloud-eurooffice-cache:/var/lib/euro-office/documentserver/App_Data/cache/files:U
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

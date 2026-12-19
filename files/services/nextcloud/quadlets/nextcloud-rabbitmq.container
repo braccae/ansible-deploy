@@ -1,0 +1,28 @@
+[Unit]
+Description=Nextcloud RabbitMQ broker
+After=network-online.target
+
+[Container]
+Image=docker.io/rabbitmq:4-alpine
+Pod=nextcloud.pod
+
+; RABBITMQ_DEFAULT_VHOST keeps its leading slash, e.g. /nextcloud.
+Environment=RABBITMQ_DEFAULT_USER=CHANGE_ME_RABBITMQ_USER
+Environment=RABBITMQ_DEFAULT_PASS=CHANGE_ME_RABBITMQ_PASSWORD
+Environment=RABBITMQ_DEFAULT_VHOST=/CHANGE_ME_RABBITMQ_VHOST
+
+; Persistent broker state (definitions, mnesia, messages).
+Volume=nextcloud-rabbitmq-data:/var/lib/rabbitmq
+
+HealthCmd=rabbitmq-diagnostics -q ping
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=5
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

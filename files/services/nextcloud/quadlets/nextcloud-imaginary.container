@@ -1,0 +1,24 @@
+[Unit]
+Description=Nextcloud imaginary preview generator
+Requires=podman-user-wait-network-online.service
+
+[Container]
+Image=ghcr.io/h2non/imaginary:latest
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :9000 inside the pod (never published).
+Exec=-p 9000
+
+HealthCmd=wget --spider -q http://127.0.0.1:9000/health || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=20s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

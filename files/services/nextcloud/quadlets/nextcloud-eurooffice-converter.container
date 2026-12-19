@@ -1,0 +1,38 @@
+[Unit]
+Description=Euro-Office document converter
+Requires=podman-user-wait-network-online.service
+After=nextcloud-eurooffice-schema-init.service nextcloud-rabbitmq.service
+
+[Container]
+Image=ghcr.io/euro-office/cluster-docs:9.3.7
+Pod=nextcloud.pod
+
+; Runs as the documentserver user so the shared cache volume is 101:101.
+User=101:101
+
+; No published port: the proxy and docservice talk to it in-pod.
+; CHANGE_ME: confirm the cluster-docs role entrypoint for this image tag.
+Exec=converter
+
+Environment=COMPANY_NAME=euro-office
+Environment=DB_TYPE=postgres
+Environment=DB_HOST=CHANGE_ME_POSTGRES_HOST
+Environment=DB_PORT=5432
+Environment=DB_NAME=eurooffice
+Environment=DB_USER=CHANGE_ME_EUROOFFICE_DB_USER
+Environment=DB_PWD=CHANGE_ME_EUROOFFICE_DB_PASSWORD
+Environment=AMQP_TYPE=rabbitmq
+Environment=AMQP_URI=amqp://CHANGE_ME_RABBITMQ_USER:CHANGE_ME_RABBITMQ_PASSWORD@127.0.0.1:5672/CHANGE_ME_RABBITMQ_VHOST
+
+; Shared 101:101 cache, also mounted by docservice and proxy.
+Volume=nextcloud-eurooffice-cache:/var/lib/euro-office/documentserver/App_Data/cache/files:U
+
+; Custom fonts (Microsoft school fonts .ttf). Uncomment at cutover.
+; Volume=%h/appdata/nextcloud/fonts:/var/www/euro-office/Data/custom-fonts:ro
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

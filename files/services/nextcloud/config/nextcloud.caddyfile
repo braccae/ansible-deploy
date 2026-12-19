@@ -1,0 +1,22 @@
+# Staging vhosts for the Nextcloud pod.
+# CHANGE_ME at cutover: replace <domain> (e.g. pants.place).
+# nc-dev     -> Nextcloud / FrankenPHP      (127.0.0.1:8080)
+# office-dev -> Euro-Office nginx proxy     (127.0.0.1:8088)
+
+nc-dev.<domain> {
+	log
+	reverse_proxy 127.0.0.1:8080 {
+		header_up Host {host}
+	}
+
+	# Block the welcome page, as requested for the staging vhost.
+	@welcome path /welcome /welcome/*
+	respond @welcome 403
+}
+
+office-dev.<domain> {
+	log
+	reverse_proxy 127.0.0.1:8088 {
+		header_up Host {host}
+	}
+}

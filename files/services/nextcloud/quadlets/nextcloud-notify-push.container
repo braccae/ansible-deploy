@@ -1,0 +1,32 @@
+[Unit]
+Description=Nextcloud notify_push daemon
+Requires=podman-user-wait-network-online.service
+After=nextcloud-app.service nextcloud-valkey.service
+
+[Container]
+; CHANGE_ME: confirm the published notify_push image and tag for Nextcloud 35.
+Image=ghcr.io/nextcloud/notify_push:latest
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :7867 inside the pod; nextcloud.pod publishes 127.0.0.1:7867.
+Environment=PORT=7867
+Environment=NEXTCLOUD_URL=http://127.0.0.1:8080
+Environment=REDIS_URL=redis://:CHANGE_ME_VALKEY_PASSWORD@127.0.0.1:6379/0
+Environment=DB_HOST=CHANGE_ME_POSTGRES_HOST
+Environment=DB_NAME=CHANGE_ME_POSTGRES_DB
+Environment=DB_USER=CHANGE_ME_POSTGRES_USER
+Environment=DB_PASSWORD=CHANGE_ME_POSTGRES_PASSWORD
+
+HealthCmd=wget --spider -q http://127.0.0.1:7867/ || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

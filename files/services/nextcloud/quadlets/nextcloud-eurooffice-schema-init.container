@@ -1,0 +1,27 @@
+[Unit]
+Description=Euro-Office schema init (one-shot)
+; Postgres is external, so "reachable" is handled by the pg_isready loop in
+; Exec rather than by a systemd dependency.
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/euro-office/cluster-utils:9.3.7
+Pod=nextcloud.pod
+
+; Apply /schema/createdb.sql once Postgres answers. "$$" is a literal "$" for
+; systemd; the shell inside the container expands the container env.
+Environment=PGHOST=CHANGE_ME_POSTGRES_HOST
+Environment=PGPORT=5432
+Environment=PGDATABASE=eurooffice
+Environment=PGUSER=CHANGE_ME_EUROOFFICE_DB_USER
+Environment=PGPASSWORD=CHANGE_ME_EUROOFFICE_DB_PASSWORD
+Exec=sh -c 'until pg_isready -h "$$PGHOST" -p "$$PGPORT" -d "$$PGDATABASE"; do sleep 2; done; exec psql -f /schema/createdb.sql'
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
