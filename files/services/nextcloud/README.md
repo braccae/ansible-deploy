@@ -141,6 +141,12 @@ Confirmed pullable as the `nextcloud` user: `ghcr.io/nextcloud/whiteboard:latest
   user) so the pgdata bind mount owned by the service user is writable.
   `PGDATA=/var/lib/postgresql/data` is pinned to match the mounted volume,
   since the 18 image may default elsewhere.
+- **notify_push**: distroless image, configured entirely with `DATABASE_URL`,
+  `REDIS_URL`, `NEXTCLOUD_URL` and `PORT` (verified with `/notify_push
+  --dump-config`); it has no shell, so no health check is possible.
+- **ClamAV**: runs as container root inside the pod userns because its `/init`
+  creates `/run/clamav` and chowns `/var/lib/clamav` before dropping to the
+  `clamav` user; the pod keep-id mapping is unchanged.
 - **Storage**: `tasks/storage.yaml` ensures the `@ncdata-podman` btrfs
   subvolume on `/dev/mapper/cached-data_main` (temporary `subvolid=5` mount),
   the fstab entry

@@ -7,6 +7,11 @@ Image=docker.io/clamav/clamav:stable
 AutoUpdate=registry
 Pod=nextcloud.pod
 
+; /init expects uid 0: it creates /run/clamav and chowns the DB volume, then
+; drops to the clamav user. The pod keeps its keep-id:uid=33,gid=33 mapping;
+; this container just runs as root inside that mapping.
+User=0:0
+
 ; Listens on :3310 inside the pod (never published).
 Volume=nextcloud-clamav-db:/var/lib/clamav
 
