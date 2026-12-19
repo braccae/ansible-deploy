@@ -17,7 +17,7 @@ Pod=nextcloud.pod
 ; Nextcloud data. Same in-container path as Nextcloud AIO so no SQL path rewrite
 ; is needed. NO :U and NO :Z: the pod's keep-id mapping already makes this
 ; writable as uid 33 and a relabel would break the AIO-compatible data.
-Volume=/srv/nextcloud/data:/mnt/ncdata
+Volume=/var/srv/nextcloud/data:/mnt/ncdata
 
 ; --- Database (central Postgres) - fill at cutover ---
 Environment=POSTGRES_HOST=CHANGE_ME_POSTGRES_HOST

@@ -2,8 +2,9 @@
 
 Nextcloud **35.0.4** migrated from Nextcloud AIO (Docker) to a rootless Podman
 Quadlet pod managed by Ansible. The data directory stays at the AIO-compatible
-path: host `/srv/nextcloud/data` mounted at `/mnt/ncdata` in the app container,
-so no SQL path rewrite is needed.
+container path: host `/var/srv/nextcloud/data` (btrfs subvolume
+`@ncdata-podman`) mounted at `/mnt/ncdata` in the app container, so no SQL path
+rewrite is needed.
 
 ## Layout
 
@@ -29,32 +30,35 @@ files/services/nextcloud/
 │   ├── nextcloud-cron.service       # podman exec systemd-nextcloud-app php cron.php
 │   └── nextcloud-cron.timer         # every 5 min, DISABLED until Phase 3
 └── tasks/
-    └── install.yaml
+    ├── install.yaml
+    └── storage.yaml                  # btrfs subvolume, fstab/mount, SELinux, sysctl
 ```
 
 `nextcloud-cron.service`/`.timer` are copied to `~/.config/systemd/user/`; the
 rest go to `~/.config/containers/systemd/nextcloud/`.
 
-## Wiring (not enabled yet)
+## Wiring
 
-`rootless_services.yaml` contains a commented-out include. The install task
-expects the same variables as n8n:
+`rootless_services.yaml` includes this service on `likes-it-cold`. The install
+task expects the same variables as n8n:
 
 | Variable | Meaning |
 | --- | --- |
-| `user` | Rootless service user (**owner decision pending**) |
+| `user` | Rootless service user: `nextcloud` (uid/gid 2900) |
 | `uid`, `gid` | ids from the `service_users` entry |
-| `nextcloud_data_dir` | optional, defaults to `/srv/nextcloud/data` |
-| `nextcloud_start` | optional, defaults to `false` |
+| `nextcloud_data_dir` | optional, defaults to `/var/srv/nextcloud/data` |
+| `nextcloud_start` | optional, defaults to `false` (pod not started until cutover) |
+
+The `nextcloud` service user (uid/gid 2900, linger enabled) is registered in
+`inventory/group_vars/all.yml` under `service_users`.
 
 ## Open values (CHANGE_ME)
 
 ### Owner decisions
 
-- **Rootless user**: not picked yet. The task and quadlets take `user` as a
-  variable, exactly like the other services.
-- **Target host**: not chosen. The commented playbook block uses
-  `CHANGE_ME_HOST`.
+- ~~Rootless user~~: resolved - `nextcloud`, uid/gid 2900. The task and
+  quadlets still take `user` as a variable, exactly like the other services.
+- ~~Target host~~: resolved - `likes-it-cold`.
 - **Domain**: `<domain>` in `config/nextcloud.caddyfile` (e.g. `pants.place`).
 
 ### Secrets
@@ -103,6 +107,14 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
   `systemd-nextcloud-app`; the cron unit execs that name.
 - **Ports**: only 8080, 8088, 9205 and 7867 are published on loopback.
   Everything else stays inside the pod network namespace.
+- **Storage**: `tasks/storage.yaml` ensures the `@ncdata-podman` btrfs
+  subvolume on `/dev/mapper/cached-data_main` (temporary `subvolid=5` mount),
+  the fstab entry
+  `UUID=<uuid> /var/srv/nextcloud/data btrfs defaults,subvol=@ncdata-podman 0 0`,
+  the mount, `nextcloud:nextcloud` 0750 ownership, the `container_file_t`
+  fcontext for `/var/srv/nextcloud(/.*)?` plus restorecon, and asserts
+  `vm.max_map_count >= 262144` (the host already has 1048576). It was applied
+  by hand on likes-it-cold, so these tasks are no-ops there.
 
 ## Local validation
 
@@ -122,7 +134,8 @@ systemd-analyze verify files/services/nextcloud/quadlets/nextcloud-cron.service 
   files/services/nextcloud/quadlets/nextcloud-cron.timer
 
 # task and Caddy syntax
-yamllint files/services/nextcloud/tasks/install.yaml
+yamllint files/services/nextcloud/tasks/install.yaml \
+  files/services/nextcloud/tasks/storage.yaml
 ansible-playbook --syntax-check rootless_services.yaml
 caddy validate --config files/services/nextcloud/config/nextcloud.caddyfile
 ```

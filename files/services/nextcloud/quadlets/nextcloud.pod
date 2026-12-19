@@ -4,7 +4,7 @@ After=podman-user-wait-network-online.service
 
 [Pod]
 ; Rootless mapping: the host user appears as www-data (33) inside the pod, so
-; /srv/nextcloud/data keeps its host ownership and needs no :U/:Z relabeling.
+; /var/srv/nextcloud/data keeps its host ownership and needs no :U/:Z relabeling.
 ; NOTE: podman rejects --userns per container once a container joins a pod
 ; ("cannot set user namespace mode when joining pod"), so keep-id lives here
 ; instead of on nextcloud-app.container.

@@ -2,16 +2,17 @@
 # Rootless install for the Nextcloud pod.
 #
 # Required vars from the playbook (same contract as n8n/centraldb):
-#   user - rootless service user. OWNER DECISION PENDING: the user has not been
-#          picked yet, so nothing here hardcodes one.
+#   user - rootless service user (nextcloud, uid/gid 2900 on likes-it-cold).
 #   uid / gid - ids of that user (from the service_users entry).
 # Optional:
-#   nextcloud_data_dir - defaults to /srv/nextcloud/data
+#   nextcloud_data_dir - defaults to /var/srv/nextcloud/data
 #   nextcloud_start    - defaults to false; the pod is not started until the
 #                        CHANGE_ME values are filled in at cutover.
 #
-# This service is not wired into rootless_services.yaml yet (see the commented
-# block there and README.md).
+# Wired into rootless_services.yaml for likes-it-cold.
+
+- name: Prepare Nextcloud storage
+  ansible.builtin.include_tasks: storage.yaml
 
 - name: Ensure Quadlet directory
   become: true
@@ -72,7 +73,7 @@
 - name: Ensure Nextcloud data directory
   become: true
   ansible.builtin.file:
-    dest: "{{ nextcloud_data_dir | default('/srv/nextcloud/data') }}"
+    dest: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
     owner: "{{ user }}"
     group: "{{ user }}"
     mode: '0750'

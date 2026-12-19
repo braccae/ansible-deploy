@@ -22,19 +22,17 @@
         runner_auth_token: "{{ n8n.secrets.RUNNER_AUTH_TOKEN }}"
       ansible.builtin.include_tasks: files/services/n8n/tasks/install.yaml
 
-    # - name: Install Nextcloud
-    #   # CHANGE_ME_HOST: target host not chosen yet.
-    #   when: ansible_hostname in ['CHANGE_ME_HOST']
-    #   vars:
-    #     # OWNER DECISION PENDING: rootless user not picked yet.
-    #     user: CHANGE_ME_ROOTLESS_USER
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #     nextcloud_data_dir: /srv/nextcloud/data
-    #     # Stays false until the CHANGE_ME values are filled in at cutover.
-    #     nextcloud_start: false
-    #   ansible.builtin.include_tasks: files/services/nextcloud/tasks/install.yaml
+    - name: Install Nextcloud
+      when: ansible_hostname in ['likes-it-cold']
+      vars:
+        user: nextcloud
+        user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        nextcloud_data_dir: /var/srv/nextcloud/data
+        # Stays false until the CHANGE_ME values are filled in at cutover.
+        nextcloud_start: false
+      ansible.builtin.include_tasks: files/services/nextcloud/tasks/install.yaml
 
     # - name: Install Matterbridge
     #   when: ansible_hostname in ['chuck']
