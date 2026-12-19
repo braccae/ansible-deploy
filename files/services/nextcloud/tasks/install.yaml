@@ -143,6 +143,7 @@
 #     state: started
 
 - name: Proxy Dropin - Nextcloud
+  when: nextcloud_proxy_dropin | default(false)
   become: true
   ansible.builtin.template:
     src: ../config/nextcloud.caddyfile

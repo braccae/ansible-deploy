@@ -32,6 +32,9 @@
         nextcloud_data_dir: /var/srv/nextcloud/data
         # Stays false until the CHANGE_ME values are filled in at cutover.
         nextcloud_start: false
+        # Enabled once the dev domain is known; a bad Caddy drop-in would
+        # break Caddy on its next restart.
+        nextcloud_proxy_dropin: false
       ansible.builtin.include_tasks: files/services/nextcloud/tasks/install.yaml
 
     # - name: Install Matterbridge

@@ -50,6 +50,7 @@ task expects the same variables as n8n:
 | `uid`, `gid` | ids from the `service_users` entry |
 | `nextcloud_data_dir` | optional, defaults to `/var/srv/nextcloud/data` |
 | `nextcloud_start` | optional, defaults to `false` (pod not started until cutover) |
+| `nextcloud_proxy_dropin` | optional, defaults to `false` (Caddy drop-in enabled once the dev domain is known) |
 
 The `nextcloud` service user (uid/gid 2900, linger enabled) is registered in
 `inventory/group_vars/all.yml` under `service_users`.
