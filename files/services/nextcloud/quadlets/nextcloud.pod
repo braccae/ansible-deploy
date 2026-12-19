@@ -15,7 +15,9 @@ UserNS=keep-id:uid=33,gid=33
 ; clamav 3310) stays pod-internal.
 PublishPort=127.0.0.1:8080:8080
 PublishPort=127.0.0.1:8088:8088
-PublishPort=127.0.0.1:9205:9205
+; 9205 is currently taken on the host by the running AIO nextcloud-exporter
+; (docker-proxy); return to 127.0.0.1:9205:9205 after AIO is decommissioned.
+PublishPort=127.0.0.1:9206:9205
 PublishPort=127.0.0.1:7867:7867
 
 [Install]

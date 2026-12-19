@@ -15,7 +15,7 @@ files/services/nextcloud/
 │   ├── nextcloud.caddyfile            # nc-dev / office-dev staging vhosts
 │   └── postgres-init.sql              # Euro-Office DB/role bootstrap (first init)
 ├── quadlets/
-│   ├── nextcloud.pod                 # publishes 127.0.0.1:8080, 8088, 9205, 7867
+│   ├── nextcloud.pod                 # publishes 127.0.0.1:8080, 8088, 9206, 7867
 │   ├── nextcloud-postgres.container  # postgres:18-alpine, :5432 in-pod only
 │   ├── nextcloud-app.container       # ghcr.io/braccae/nextcloud:35, FrankenPHP :8080
 │   ├── nextcloud-valkey.container    # valkey 8-alpine, :6379, named volume
@@ -126,9 +126,11 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
   (`systemctl --user enable --now nextcloud-cron.timer`).
 - **Container name**: no `ContainerName=` is set, so Quadlet generates
   `systemd-nextcloud-app`; the cron unit execs that name.
-- **Ports**: only 8080, 8088, 9205 and 7867 are published on loopback.
-  Everything else stays inside the pod network namespace (including Postgres
-  5432).
+- **Ports**: only 8080, 8088, 9206 and 7867 are published on loopback.
+  The exporter is on host 9206 temporarily because the running AIO
+  nextcloud-exporter already binds 9205; it returns to 9205 after AIO is
+  decommissioned. Everything else stays inside the pod network namespace
+  (including Postgres 5432).
 - **Postgres**: runs as uid 33 (the pod keep-id target, i.e. the host service
   user) so the pgdata bind mount owned by the service user is writable.
   `PGDATA=/var/lib/postgresql/data` is pinned to match the mounted volume,
