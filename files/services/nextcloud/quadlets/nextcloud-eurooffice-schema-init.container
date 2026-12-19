@@ -8,7 +8,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=ghcr.io/euro-office/cluster-utils:9.3.7
+Image=ghcr.io/euro-office/cluster-utils:v9.3.7-1
 Pod=nextcloud.pod
 
 ; Apply /schema/createdb.sql once Postgres answers. "$$" is a literal "$" for

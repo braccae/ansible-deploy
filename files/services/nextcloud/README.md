@@ -20,10 +20,10 @@ files/services/nextcloud/
 │   ├── nextcloud-app.container       # ghcr.io/braccae/nextcloud:35, FrankenPHP :8080
 │   ├── nextcloud-valkey.container    # valkey 8-alpine, :6379, named volume
 │   ├── nextcloud-rabbitmq.container  # rabbitmq 4-alpine, :5672, named volume
-│   ├── nextcloud-eurooffice-docservice.container   # cluster-docs 9.3.7, :8000
-│   ├── nextcloud-eurooffice-converter.container    # cluster-docs 9.3.7
+│   ├── nextcloud-eurooffice-docservice.container   # cluster-docs v9.3.7-1, :8000
+│   ├── nextcloud-eurooffice-converter.container    # cluster-docs v9.3.7-1
 │   ├── nextcloud-eurooffice-proxy.container        # nginx front, :8088 in pod
-│   ├── nextcloud-eurooffice-schema-init.container  # cluster-utils 9.3.7, one-shot
+│   ├── nextcloud-eurooffice-schema-init.container  # cluster-utils v9.3.7-1, one-shot
 │   ├── nextcloud-notify-push.container             # :7867
 │   ├── nextcloud-imaginary.container               # :9000
 │   ├── nextcloud-whiteboard.container              # :3002
@@ -99,12 +99,18 @@ all of these at cutover; the current `CHANGE_ME_*` entries are placeholders.
 
 - `ghcr.io/braccae/nextcloud:35` floats on the major channel; target is
   35.0.4 - pin a tag/digest before cutover.
-- Euro-Office `cluster-docs`/`cluster-utils` 9.3.7: role entrypoints
-  (`docservice`, `converter`, `proxy`) and env names must be confirmed against
-  the image docs.
-- `notify_push` and `whiteboard` image names/tags are unconfirmed.
+- Euro-Office `cluster-docs`/`cluster-utils` use the v-prefixed tags
+  (`v9.3.7-1` here; `v9.3.7`, `v9.3.7-1`, `v9.3.8` are published): role
+  entrypoints (`docservice`, `converter`, `proxy`) and env names must be
+  confirmed against the image docs.
 - `postgres:18-alpine` is pinned; PostgreSQL 19 is the planned upgrade.
-- `imaginary`, `clamav`, `rabbitmq`, `valkey`, `exporter` use upstream tags.
+- `imaginary` comes from Docker Hub (`docker.io/h2non/imaginary:latest`); the
+  `ghcr.io` copy returns 403.
+
+Confirmed pullable as the `nextcloud` user: `ghcr.io/nextcloud/whiteboard:latest`,
+`ghcr.io/nextcloud/notify_push:latest`,
+`ghcr.io/xperimental/nextcloud-exporter:latest`, `clamav/clamav:stable`,
+`postgres:18-alpine`, `rabbitmq:4-alpine` and `valkey:8-alpine`.
 
 ### Euro-Office
 

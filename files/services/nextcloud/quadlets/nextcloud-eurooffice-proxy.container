@@ -4,7 +4,7 @@ Requires=podman-user-wait-network-online.service nextcloud-postgres.service
 After=nextcloud-postgres.service nextcloud-eurooffice-docservice.service
 
 [Container]
-Image=ghcr.io/euro-office/cluster-docs:9.3.7
+Image=ghcr.io/euro-office/cluster-docs:v9.3.7-1
 Pod=nextcloud.pod
 
 ; Runs as the documentserver user so the shared cache volume is 101:101.

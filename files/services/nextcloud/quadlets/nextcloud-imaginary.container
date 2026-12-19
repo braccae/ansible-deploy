@@ -3,7 +3,7 @@ Description=Nextcloud imaginary preview generator
 Requires=podman-user-wait-network-online.service
 
 [Container]
-Image=ghcr.io/h2non/imaginary:latest
+Image=docker.io/h2non/imaginary:latest
 AutoUpdate=registry
 Pod=nextcloud.pod
 
