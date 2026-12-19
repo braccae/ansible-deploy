@@ -13,7 +13,7 @@ files/services/nextcloud/
 ├── README.md
 ├── config/
 │   ├── nextcloud.caddyfile            # nc-dev / office-dev staging vhosts
-│   └── postgres-init.sql              # Euro-Office DB/role bootstrap (first init)
+│   └── postgres-init.sql              # Euro-Office DB/role bootstrap (idempotent)
 ├── quadlets/
 │   ├── nextcloud.pod                 # publishes 127.0.0.1:8080, 8088, 9206, 7867
 │   ├── nextcloud-postgres.container  # postgres:18-alpine, :5432 in-pod only
@@ -89,6 +89,7 @@ Postgres instance on each physical host, shared by that host's applications
 - RabbitMQ default user/password and vhost (leading `/`).
 - Nextcloud admin user/password (first install only; remove afterwards).
 - Whiteboard JWT secret.
+- Euro-Office `JWT_SECRET` (same value in docservice, converter and proxy).
 - Exporter user + app password.
 - Trusted domain / overwrite host.
 
@@ -116,9 +117,15 @@ Confirmed pullable as the `nextcloud` user: `ghcr.io/nextcloud/whiteboard:latest
 
 - Custom Microsoft school fonts: uncomment the font volume in the docservice
   quadlet and place the `.ttf` files in `%h/appdata/nextcloud/fonts`.
-- `nextcloud-eurooffice-schema-init.container` applies
-  `/schema/createdb.sql` after a `pg_isready` loop; the `eurooffice` database
-  and role are created by `config/postgres-init.sql` on first Postgres init.
+- `JWT_SECRET` (docservice, converter and proxy) must match the Nextcloud
+  `eurooffice` app config `jwt_secret`, with `jwt_header` =>
+  `AuthorizationJwt`, after the restore. It must be at least 32 characters.
+- `nextcloud-eurooffice-schema-init.container` is a one-shot: it waits for
+  `pg_isready`, then re-applies the idempotent `config/postgres-init.sql` as
+  the Postgres superuser, so a pre-existing pgdata still gets the `eurooffice`
+  role/database. The DocService owns its tables (it creates them on startup);
+  `/schema/createdb.sql` does not exist in the v9.3.7-1 images, which is why
+  the old psql step failed.
 
 ## Design notes
 
@@ -144,6 +151,9 @@ Confirmed pullable as the `nextcloud` user: `ghcr.io/nextcloud/whiteboard:latest
 - **notify_push**: distroless image, configured entirely with `DATABASE_URL`,
   `REDIS_URL`, `NEXTCLOUD_URL` and `PORT` (verified with `/notify_push
   --dump-config`); it has no shell, so no health check is possible.
+- **Health checks**: whiteboard uses `/status` (`/health` is 404); imaginary has
+  no health check because its image ships no HTTP client, even though the
+  service answers `/health` with JSON.
 - **ClamAV**: runs as container root inside the pod userns because its `/init`
   creates `/run/clamav` and chowns `/var/lib/clamav` before dropping to the
   `clamav` user; the pod keep-id mapping is unchanged.

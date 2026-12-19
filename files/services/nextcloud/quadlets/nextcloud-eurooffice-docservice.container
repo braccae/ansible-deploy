@@ -15,6 +15,8 @@ User=101:101
 Exec=docservice
 
 Environment=COMPANY_NAME=euro-office
+; Must match the Nextcloud eurooffice app config jwt_secret (at least 32 chars).
+Environment=JWT_SECRET=CHANGE_ME_EUROOFFICE_JWT_SECRET
 Environment=DB_TYPE=postgres
 Environment=DB_HOST=127.0.0.1
 Environment=DB_PORT=5432

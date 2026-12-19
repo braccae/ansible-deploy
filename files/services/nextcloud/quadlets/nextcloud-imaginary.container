@@ -10,11 +10,9 @@ Pod=nextcloud.pod
 ; Listens on :9000 inside the pod (never published).
 Exec=-p 9000
 
-HealthCmd=wget --spider -q http://127.0.0.1:9000/health || exit 1
-HealthInterval=30s
-HealthTimeout=5s
-HealthRetries=3
-HealthStartPeriod=20s
+; No HealthCmd: the image has no HTTP client (no wget/curl), even though the
+; service answers /health with JSON.
+
 
 [Service]
 Restart=always

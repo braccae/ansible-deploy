@@ -1,5 +1,5 @@
 [Unit]
-Description=Euro-Office schema init (one-shot)
+Description=Euro-Office database bootstrap (one-shot)
 Requires=nextcloud-postgres.service
 After=nextcloud-postgres.service
 ; The pg_isready loop in Exec also covers a Postgres that is slow to accept
@@ -11,14 +11,20 @@ Wants=network-online.target
 Image=ghcr.io/euro-office/cluster-utils:v9.3.7-1
 Pod=nextcloud.pod
 
-; Apply /schema/createdb.sql once Postgres answers. "$$" is a literal "$" for
-; systemd; the shell inside the container expands the container env.
+; /schema/createdb.sql does not exist in cluster-utils or cluster-docs
+; (checked on v9.3.7-1), so the old "psql -f /schema/createdb.sql" could never
+; succeed. The DocService owns its database schema (it creates its tables on
+; startup); this one-shot only makes sure the eurooffice role and database
+; exist, using the in-pod Postgres superuser.
 Environment=PGHOST=127.0.0.1
 Environment=PGPORT=5432
-Environment=PGDATABASE=eurooffice
-Environment=PGUSER=CHANGE_ME_EUROOFFICE_DB_USER
-Environment=PGPASSWORD=CHANGE_ME_EUROOFFICE_DB_PASSWORD
-Exec=sh -c 'until pg_isready -h "$$PGHOST" -p "$$PGPORT" -d "$$PGDATABASE"; do sleep 2; done; exec psql -f /schema/createdb.sql'
+Environment=PGUSER=nextcloud
+Environment=PGPASSWORD=CHANGE_ME_POSTGRES_PASSWORD
+; Same idempotent bootstrap SQL the Postgres initdb entrypoint runs.
+Volume=%h/appdata/nextcloud/postgres-init:/bootstrap:ro,z
+
+; "$$" is a literal "$" for systemd; the shell inside the container expands it.
+Exec=sh -c 'until pg_isready -h "$$PGHOST" -p "$$PGPORT"; do sleep 2; done; exec psql -v ON_ERROR_STOP=1 -h "$$PGHOST" -U "$$PGUSER" -d postgres -f /bootstrap/10-eurooffice.sql'
 
 [Service]
 Type=oneshot
