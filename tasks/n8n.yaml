@@ -1,5 +1,5 @@
 ---
-# Compatibility shim for legacy playbooks (pong.yaml, the-red-raktuber.yaml)
+# Compatibility shim for legacy playbooks
 # that still include tasks/n8n.yaml. Delegates to the current service.
 - name: Install n8n
   vars:

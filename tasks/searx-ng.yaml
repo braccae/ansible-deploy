@@ -1,5 +1,5 @@
 ---
-# Compatibility shim for legacy playbooks (pong.yaml, the-red-raktuber.yaml)
+# Compatibility shim for legacy playbooks
 # that still include tasks/searx-ng.yaml. Delegates to the current service.
 - name: Install searx-ng
   vars:
