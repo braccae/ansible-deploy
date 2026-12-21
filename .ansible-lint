@@ -1,0 +1,15 @@
+---
+# ansible-lint configuration.
+#
+# The excluded files are borgmatic configuration fragments, not Ansible
+# content. They start with a merge key that uses borgmatic's custom "!include"
+# YAML tag, so a standard YAML parser cannot load them (load-failure).
+exclude_paths:
+  - files/services/auth/config/backup.yaml
+  - files/services/backup/config/config.yaml
+  - files/services/centraldb/config/backup.yaml
+  - files/services/n8n/config/backup.yaml
+  - files/services/nocodb/config/backup.yaml
+  - files/services/trilium-next/config/backup.yaml
+  - files/services/unifi/config/backup.yaml
+  - files/services/vaultwarden/config/backup.yaml

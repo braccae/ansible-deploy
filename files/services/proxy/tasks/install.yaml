@@ -67,6 +67,7 @@
   ansible.builtin.copy:
     src: "files/services/proxy/config/caddyfile.d/{{ ansible_hostname }}/"
     dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/caddyfile.d/"
+    mode: preserve
     directory_mode: '0775'
 
 - name: Create Crowdsec Folders
