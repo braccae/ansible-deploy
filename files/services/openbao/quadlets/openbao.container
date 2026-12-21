@@ -14,7 +14,12 @@ Exec=server
 User=0
 Environment=BAO_SKIP_DROP_ROOT=1
 Network=host
-Environment=BAO_ADDR={{ 'https' if not (openbao_tls_disable | default(true) | bool) else 'http' }}://127.0.0.1:8200
+# The CLI inside the container talks to the same listener the clients use.
+Environment=BAO_ADDR={{ 'https' if not (openbao_tls_disable | default(true) | bool) else 'http' }}://{{ openbao_listen_address | default('127.0.0.1:8200') }}
+{% if not (openbao_tls_disable | default(true) | bool) and openbao_tls_ca_src | default('') | length > 0 %}
+# With a private CA, the in-container CLI trusts it for its own API calls.
+Environment=BAO_CACERT={{ openbao_tls_ca_file | default('/openbao/config/tls/ca.crt') }}
+{% endif %}
 # Data and logs are already owned by the service user, and the config mount is
 # read-only, so the entrypoint's chown attempts are noise.
 Environment=SKIP_CHOWN=1

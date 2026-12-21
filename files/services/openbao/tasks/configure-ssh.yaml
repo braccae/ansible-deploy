@@ -19,7 +19,10 @@
 - name: Read the mounted secrets engines
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   register: openbao_mounts
   changed_when: false
@@ -28,7 +31,10 @@
 - name: Enable the SSH client signer
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, enable, -path=ssh-client-signer, ssh]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   when: "'ssh-client-signer/' not in (openbao_mounts.stdout | from_json)"
   changed_when: true
@@ -37,7 +43,10 @@
 - name: Read the SSH CA public key
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -field=public_key, ssh-client-signer/config/ca]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   register: openbao_ssh_ca
   changed_when: false
@@ -47,7 +56,10 @@
 - name: Generate the SSH CA keypair inside OpenBao
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, write, ssh-client-signer/config/ca, generate_signing_key=true]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   when: openbao_ssh_ca.rc != 0
   changed_when: true
@@ -56,7 +68,10 @@
 - name: Read the SSH CA public key after generation
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -field=public_key, ssh-client-signer/config/ca]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   register: openbao_ssh_ca_public
   changed_when: false
@@ -98,7 +113,10 @@
       - write
       - ssh-client-signer/roles/homelab-user
       - "@/openbao/config/ssh-role-homelab-user.json"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   changed_when: true
   no_log: true
@@ -116,7 +134,10 @@
       - write
       - openbao-agent-ssh-ca
       - /openbao/config/policies/agent-ssh-ca.hcl
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   changed_when: true
   no_log: true
@@ -124,7 +145,7 @@
 - name: Publish the SSH user CA public key
   ansible.builtin.copy:
     content: "{{ openbao_ssh_ca_public.stdout }}\n"
-    dest: "{{ openbao_server_root }}/ssh-user-ca.pub"
+    dest: "{{ openbao_server_root }}/config/ssh-user-ca.pub"
     owner: root
     group: root
     mode: "0644"

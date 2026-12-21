@@ -11,8 +11,17 @@ Network=host
 # Rootless: the container's root is the "vault" user on the host. The token
 # policy, not the container user, is the security boundary.
 User=0
-Volume={{ openbao_agent_root }}:/openbao/config:z,ro
-Volume={{ openbao_agent_rendered_root }}:/openbao/rendered:z
+# The image entrypoint would otherwise drop to its own unprivileged user, which
+# in a rootless container maps to a subordinate UID instead of vault. The
+# rootless user namespace is already the privilege boundary.
+Environment=BAO_SKIP_DROP_ROOT=1
+Environment=SKIP_CHOWN=1
+# One mount for the whole agent root: the OpenBao image ships /openbao owned by
+# "nobody", so the container root cannot create /openbao/rendered for a second
+# nested mount. rendered/ stays inside this volume (host: 0750 vault, readable
+# by root services such as sshd) and the template writes to
+# /openbao/config/rendered.
+Volume={{ openbao_agent_root }}:/openbao/config:z
 # %t is the user runtime directory (/run/user/<uid>) of the vault user.
 Volume=%t/openbao-agent:/run/openbao-agent:z
 
