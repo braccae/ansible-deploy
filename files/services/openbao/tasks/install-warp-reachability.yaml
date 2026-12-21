@@ -1,0 +1,43 @@
+---
+# Keeps the narrow OpenBao TLS exception in the Cloudflare WARP nftables table.
+#
+# WARP owns table inet cloudflare-warp and recreates it whenever warp-svc
+# starts, so the exception cannot live in a static nftables file: it is a
+# companion oneshot unit ordered after warp-svc (and restarted with it). The
+# helper only adds the OpenBao port for one peer address, plus a destination
+# route that keeps the reply path symmetric with the peer's inbound path.
+- name: Ensure the OpenBao helper directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the WARP reachability helper
+  ansible.builtin.template:
+    src: files/services/openbao/scripts/openbao-warp-reachability.sh
+    dest: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}/openbao-warp-reachability.sh"
+    owner: root
+    group: root
+    mode: "0755"
+  register: openbao_warp_helper
+
+- name: Install the WARP reachability unit
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/warp-openbao-reachability.service
+    dest: /etc/systemd/system/warp-openbao-reachability.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_warp_unit
+
+- name: Enable and start the WARP reachability unit
+  ansible.builtin.systemd_service:
+    name: warp-openbao-reachability.service
+    enabled: true
+    daemon_reload: true
+    state: >-
+      {{ 'restarted'
+         if (openbao_warp_helper is changed or openbao_warp_unit is changed)
+         else 'started' }}
