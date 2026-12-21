@@ -2,27 +2,33 @@
 # Configures the JWT auth method for Cloudflare Access assertions.
 #
 # Gated by openbao_external_access_configure and needs openbao_token (a token
-# with sudo capability on the auth mount). It only prepares authentication:
-# the public hostname, the Access application and the Caddy block are separate
-# owner-gated steps (see README.md). Nothing is exposed publicly by this file.
+# with sudo capability on the auth mount). All values are non-secret
+# identifiers from openbao.yaml; Access service token secrets never appear
+# here. This only prepares authentication: the public hostname, the Access
+# application and the Caddy block are separate owner-gated steps (README.md).
 - name: Require the external access settings
   ansible.builtin.assert:
     that:
       - openbao_token is defined
       - openbao_token | length > 0
       - openbao_cf_access_team_domain | default('') | length > 0
+      - openbao_cf_access_jwks_url | default('') | length > 0
       - openbao_cf_access_aud | default('') | length > 0
+      - openbao_external_clients | default([]) | length > 0
     fail_msg: >-
       openbao_external_access_configure needs openbao_token,
-      openbao_cf_access_team_domain (https://<team>.cloudflareaccess.com) and
-      openbao_cf_access_aud (the Access application AUD tag).
+      openbao_cf_access_team_domain, openbao_cf_access_jwks_url,
+      openbao_cf_access_aud and at least one entry in openbao_external_clients.
     quiet: true
   no_log: true
 
 - name: Read the auth methods
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   register: openbao_auth_mounts
   changed_when: false
@@ -31,12 +37,37 @@
 - name: Enable the JWT auth method
   ansible.builtin.command:
     argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, enable, jwt]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
   when: "'jwt/' not in (openbao_auth_mounts.stdout | from_json)"
   changed_when: true
   no_log: true
 
+- name: Read the JWT auth configuration
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -format=json, auth/jwt/config]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_jwt_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current JWT auth configuration
+  ansible.builtin.set_fact:
+    openbao_jwt_config_current: >-
+      {{ ((openbao_jwt_config.stdout | from_json).data)
+         if openbao_jwt_config.rc == 0 else {} }}
+
+# jwks_url is the Access certificate endpoint (keys rotate, selected by kid);
+# bound_issuer pins the team domain so an assertion from another Access team
+# cannot be replayed here.
 - name: Point the JWT auth method at the Cloudflare Access JWKS
   ansible.builtin.command:
     argv:
@@ -48,60 +79,22 @@
       - bao
       - write
       - auth/jwt/config
-      - "jwks_url={{ openbao_cf_access_team_domain }}/cdn-cgi/access/certs"
+      - "jwks_url={{ openbao_cf_access_jwks_url }}"
       - "bound_issuer={{ openbao_cf_access_team_domain }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
   environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_jwt_config_current.jwks_url | default('') != openbao_cf_access_jwks_url or
+    openbao_jwt_config_current.bound_issuer | default('') != openbao_cf_access_team_domain
   changed_when: true
   no_log: true
 
-- name: Install the external JWT policy
-  ansible.builtin.copy:
-    src: files/services/openbao/config/policies/external-jwt.hcl
-    dest: "{{ openbao_server_root }}/config/policies/external-jwt.hcl"
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Write the external JWT policy
-  ansible.builtin.command:
-    argv:
-      - podman
-      - exec
-      - -e
-      - BAO_TOKEN
-      - openbao
-      - bao
-      - policy
-      - write
-      - openbao-external
-      - /openbao/config/policies/external-jwt.hcl
-  environment:
-    BAO_TOKEN: "{{ openbao_token }}"
-  changed_when: true
-  no_log: true
-
-- name: Install the external JWT role
-  ansible.builtin.template:
-    src: files/services/openbao/config/jwt-role-external-ci.json
-    dest: "{{ openbao_server_root }}/config/jwt-role-external-ci.json"
-    owner: root
-    group: root
-    mode: "0644"
-
-- name: Write the external JWT role
-  ansible.builtin.command:
-    argv:
-      - podman
-      - exec
-      - -e
-      - BAO_TOKEN
-      - openbao
-      - bao
-      - write
-      - auth/jwt/role/external-ci
-      - "@/openbao/config/jwt-role-external-ci.json"
-  environment:
-    BAO_TOKEN: "{{ openbao_token }}"
-  changed_when: true
-  no_log: true
+- name: Configure each external JWT client
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-external-client.yaml
+  loop: "{{ openbao_external_clients }}"
+  loop_control:
+    loop_var: openbao_client
+    label: "{{ openbao_client.name }}"
