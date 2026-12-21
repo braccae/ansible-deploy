@@ -22,10 +22,12 @@
 - name: Assert that the TCP socket proxy is listening
   ansible.builtin.assert:
     that:
-      - pg19_tcp_listener.stdout | trim | length > 0
+      - pg19_tcp_listener.stdout is search(item | regex_escape ~ ':' ~ pg19_tcp_port)
     fail_msg: >-
-      Nothing is listening on {{ pg19_tcp_address }}:{{ pg19_tcp_port }}.
-      Check `systemctl --user status pg19-tcp.socket` as {{ pg19_user }}.
+      Nothing is listening on {{ item }}:{{ pg19_tcp_port }}
+      (found: {{ pg19_tcp_listener.stdout | trim }}). Check
+      `systemctl --user status pg19-tcp.socket` as {{ pg19_user }}.
+  loop: "{{ pg19_tcp_addresses }}"
 
 - name: Inspect the pg19 container
   become: true
@@ -112,7 +114,7 @@
       - /usr/lib/postgresql/19/bin/psql
       - "{{ pg19_image }}"
       - -h
-      - "{{ pg19_tcp_address }}"
+      - 127.0.0.1
       - -p
       - "{{ pg19_tcp_port }}"
       - -U

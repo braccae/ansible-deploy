@@ -157,6 +157,15 @@
     mode: '0644'
   notify: Restart pg19
 
+- name: Require at least one lab address for the TCP listener
+  ansible.builtin.assert:
+    that:
+      - pg19_tcp_addresses | length > 1
+    fail_msg: >-
+      None of {{ pg19_lab_networks | join(', ') }} is an address of this host,
+      so the TCP listener would only bind loopback. Set pg19_tcp_addresses
+      explicitly for this host.
+
 - name: Install the TCP ingress socket unit
   ansible.builtin.template:
     src: pg19-tcp.socket.j2
@@ -164,7 +173,10 @@
     owner: "{{ pg19_user }}"
     group: "{{ pg19_group }}"
     mode: '0644'
-  notify: Reload systemd user units
+  notify:
+    - Reload systemd user units
+    - Stop pg19 TCP proxy
+    - Restart pg19 TCP socket
 
 - name: Install the TCP to Unix socket proxy service
   ansible.builtin.template:
@@ -191,6 +203,31 @@
     enabled: true
     state: started
 
+- name: Check whether firewalld is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - firewalld
+  register: pg19_firewalld
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allow PostgreSQL TCP ingress from the lab networks in firewalld
+  when:
+    - pg19_configure_firewalld | bool
+    - pg19_firewalld.stdout == 'active'
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ 'ipv6' if ':' in item else 'ipv4' }}"
+      source address="{{ item }}"
+      port port="{{ pg19_tcp_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ pg19_lab_networks }}"
+
 - name: Start PostgreSQL 19
   become: true
   become_user: "{{ pg19_user }}"
@@ -198,6 +235,11 @@
     scope: user
     name: pg19.service
     state: started
+
+# Apply the restarts from the changed pg_hba.conf/socket units before the
+# checks below run against the new listener and auth configuration.
+- name: Apply pending unit changes
+  ansible.builtin.meta: flush_handlers
 
 - name: Verify the deployment
   when: pg19_verify | bool

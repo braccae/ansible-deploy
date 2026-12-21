@@ -34,10 +34,38 @@ pg19_socket_dir: /run/pg19
 # The systemd socket proxy owns the host TCP listener; the container itself
 # publishes no port.
 pg19_pg_port: 5432
-pg19_tcp_address: 127.0.0.1
+# Addresses bound by the TCP ingress socket: loopback plus every host address
+# that belongs to a lab network below. Never 0.0.0.0 - the listener must not
+# be reachable from the docker/podman bridges, libvirt, or a public
+# interface. FreeBind in the socket unit covers addresses that appear later
+# (e.g. the mesh interface after boot). Override explicitly if a host's
+# addressing differs.
+pg19_tcp_address_prefixes:
+  - '10.8.10.'
+  - '10.64.'
+pg19_tcp_addresses: >-
+  {{
+    (ansible_all_ipv4_addresses | default([])
+     | select('match', '^(' ~ (pg19_tcp_address_prefixes | map('regex_escape') | join('|')) ~ ')')
+     | list)
+    + ['127.0.0.1']
+  }}
 # 5433 because the central-db pod already owns host port 5432 on the-freezer
 # and chuck, and the central instance stays up.
 pg19_tcp_port: 5433
+
+# The lab networks allowed in pg_hba.conf and in the firewalld rich rules
+# (when firewalld runs): the LAN (10.8.10.0/24) and the WARP mesh
+# (10.64.0.0/24). Keep in sync with pg19_tcp_address_prefixes. Never add
+# 0.0.0.0/0: the TCP proxy terminates the connection, so PostgreSQL cannot
+# see the real client address itself.
+pg19_lab_networks:
+  - 10.8.10.0/24
+  - 10.64.0.0/24
+
+# Open the TCP port in firewalld for the lab networks only, when firewalld is
+# running (the bootc hosts differ: the-freezer does not run it).
+pg19_configure_firewalld: true
 
 pg19_socket_proxyd: /usr/lib/systemd/systemd-socket-proxyd
 

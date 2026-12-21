@@ -18,6 +18,22 @@ ansible-playbook pg19.yaml
 First initialization needs `pg19_superuser_password` in vaulted host/group vars
 (`inventory/` is gitignored). Nothing secret is stored in this role.
 
+### Where the superuser password lives
+
+The repo's inventory convention is `inventory/group_vars/all.yml` (gitignored,
+next to `hosts.yml`) for shared secrets and `inventory/host_vars/<host>.yaml`
+for host-specific ones:
+
+```yaml
+# inventory/group_vars/all.yml
+pg19_superuser_password: "..."   # never commit this file
+```
+
+The role only reads `pg19_superuser_password`; it is used on the first
+`initdb` and for the deployment checks. Use `ansible-vault` (or whatever
+encrypts the inventory on the operator's machine) for the file. There is no
+`vault.example` in this repo; this section is the placeholder documentation.
+
 ## Design
 
 ```
@@ -65,6 +81,16 @@ Peer authentication is deliberately **not** used. The TCP proxy runs as `db`,
 which inside the container is the `postgres` user, so a `peer` rule would let
 anyone who can reach the TCP port in as superuser without a password.
 
+The TCP listener binds only the host's own addresses in the lab LAN
+(`10.8.10.0/24`), the WARP mesh (`10.64.0.0/24`) and loopback - never
+`0.0.0.0`, so the podman/docker bridges, libvirt and any public interface are
+not reachable at all. `pg_hba.conf` uses the same lab network list for its
+host rules and keeps `scram-sha-256` everywhere. Because the proxy terminates
+TCP and talks to PostgreSQL over the Unix socket, proxied clients appear as
+`local` connections to PostgreSQL; the bound addresses are the real network
+restriction. When firewalld is running, the role opens `5433/tcp` for the same
+lab networks only.
+
 The superuser password is set by `initdb` on the first start only
 (`PG_PASSWORD`, delivered from the Podman secret
 `pg19_superuser_password`). Changing the secret later does not change the
@@ -83,7 +109,11 @@ database password.
 | `pg19_conf_dir` | `/var/home/db/appdata/pg19/conf` | `pg_hba.conf`. |
 | `pg19_socket_dir` | `/run/pg19` | Recreated at boot by `/etc/tmpfiles.d/pg19.conf`. |
 | `pg19_pg_port` | `5432` | PostgreSQL port inside the container/socket name. |
-| `pg19_tcp_address` / `pg19_tcp_port` | `127.0.0.1` / `5433` | Host listener. 5433 avoids the central-db pod on 5432. |
+| `pg19_tcp_addresses` | loopback + host addresses in `pg19_tcp_address_prefixes` | Addresses bound by the TCP ingress socket. |
+| `pg19_tcp_address_prefixes` | `10.8.10.`, `10.64.` | Which host addresses count as lab addresses (mirrors `pg19_lab_networks`). |
+| `pg19_tcp_port` | `5433` | Host listener port. 5433 avoids the central-db pod on 5432. |
+| `pg19_lab_networks` | `10.8.10.0/24`, `10.64.0.0/24` | Allowed in `pg_hba.conf` and opened in firewalld. |
+| `pg19_configure_firewalld` | `true` | Open the TCP port for the lab networks when firewalld runs. |
 | `pg19_superuser_password` | `""` | Required for a new cluster; put it in vaulted vars. |
 | `pg19_settings` | `{}` | Extra `PG_CONF_*` settings, e.g. `shared_buffers: 512MB`. |
 | `pg19_verify` | `true` | Run the functional checks after deploying. |
@@ -130,6 +160,7 @@ journalctl --user-unit=pg19.service -n 50   # as db
   running; `pg19_auto_update` stays `false` until then.
 * The role does not touch the central-db pod, existing PostgreSQL packages,
   sshd, or any application configuration.
-* Port `5433` and the loopback bind are defaults; set `pg19_tcp_address` to
-  expose the proxy on the LAN, and remember that PostgreSQL still requires a
-  password (`scram-sha-256`).
+* Port `5433` is a default because the central-db pod owns `5432`. The
+  listener binds only the host's lab addresses and loopback, `pg_hba.conf`
+  host rules and the firewalld rich rules allow only the lab LAN and mesh,
+  and PostgreSQL still requires a password (`scram-sha-256`).
