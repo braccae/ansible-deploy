@@ -1,0 +1,10 @@
+# Managed by Ansible (ansible-deploy role pg19) - do not edit.
+#
+# The TCP ingress path is systemd-socket-proxyd -> the Unix socket, so
+# PostgreSQL sees proxied TCP connections as *local* connections. Every
+# connection authenticates with scram-sha-256 on purpose: peer auth is not
+# used because the proxy runs as the {{ pg19_user }} user, which would
+# otherwise inherit superuser access for anyone reaching the TCP port.
+local   all             all                                     scram-sha-256
+host    all             all             127.0.0.1/32            scram-sha-256
+host    all             all             ::1/128                 scram-sha-256

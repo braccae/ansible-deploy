@@ -1,0 +1,15 @@
+---
+- name: Reload systemd user units
+  become: true
+  become_user: "{{ pg19_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+
+- name: Restart pg19
+  become: true
+  become_user: "{{ pg19_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    name: pg19.service
+    state: restarted

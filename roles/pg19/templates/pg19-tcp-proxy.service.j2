@@ -1,0 +1,15 @@
+# Managed by Ansible (ansible-deploy role pg19) - do not edit.
+# Forwards the socket-activated TCP listener to PostgreSQL's Unix socket.
+[Unit]
+Description=PostgreSQL 19 TCP to Unix socket proxy
+Documentation=https://github.com/braccae/ansible-deploy
+Requires=pg19.service
+After=pg19.service
+
+[Service]
+# Cold start: the container may still be running initdb. Keep the client
+# queued in the socket backlog until the server's Unix socket exists instead
+# of connecting into a closed path and dropping it.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 840); do [ -S {{ pg19_socket_dir }}/.s.PGSQL.{{ pg19_pg_port }} ] && exit 0; sleep 1; done; exit 1'
+ExecStart={{ pg19_socket_proxyd }} {{ pg19_socket_dir }}/.s.PGSQL.{{ pg19_pg_port }}
+TimeoutStartSec=900
