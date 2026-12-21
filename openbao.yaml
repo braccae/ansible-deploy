@@ -137,11 +137,16 @@
     openbao_agent_address: "https://10.8.10.237:8200"
     openbao_agent_ca_cert: ""
     openbao_agent_ca_cert_src: ""
-    openbao_sshd_ca_enabled: false
-    openbao_sshd_reload: false
+    # The SSH user CA is owner-approved for the whole agent fleet, ping
+    # included (2026-12-21). install-sshd-ca.yaml never disables key auth,
+    # validates with sshd -t and only reloads sshd when the staged files
+    # actually changed, so leaving both switches on is safe and idempotent.
+    openbao_sshd_ca_enabled: true
+    openbao_sshd_reload: true
     # The CA public key is read from the server host in the first play (it is
     # published by configure-ssh.yaml), so the staging play does not need a
-    # second owner-supplied value.
+    # second owner-supplied value. A host whose agent already rendered the key
+    # can resolve it locally, which keeps --limit runs working.
     openbao_sshd_ca_public_key: >-
       {{ hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('') }}
     openbao_sshd_service: sshd.service

@@ -37,9 +37,8 @@ Read-only checks against the live hosts and the repo:
   `podman system migrate` (2026-12-21).
 * `sshd` on the hosts in scope is public-key only (`ping` also allows
   passwords). Since 2026-12-21 it also trusts the OpenBao SSH user CA
-  (`TrustedUserCAKeys`) on `the-freezer`, `likes-it-cold`, `chuck` and
-  `larry`; existing key auth is still enabled everywhere as the fallback.
-  `ping` has not been rolled out.
+  (`TrustedUserCAKeys`) on `the-freezer`, `likes-it-cold`, `chuck`, `larry`
+  and `ping`; existing key auth is still enabled everywhere as the fallback.
 * `the-freezer` also runs the central Postgres (`pgvector/pgvector:pg17`, as
   the rootful `systemd-postgres` container) and the rootful proxy as Podman
   quadlets. It is the only host with central services.
@@ -492,7 +491,13 @@ The owner approved the SSH secrets engine in signed-certificate mode
     rejects it,
   * it refuses to continue if the effective config would disable public key
     authentication,
-  * it only reloads sshd when `openbao_sshd_reload: true` (default false).
+  * it resolves the CA public key from the server play, or from the file the
+    host's own OpenBao agent rendered, so `--limit <host>` runs work,
+  * it reloads sshd only with `openbao_sshd_reload: true` (default true for
+    the fleet play) and only when the staged key/drop-in checksum differs from
+    the last reloaded one, recorded in `/etc/ssh/.openbao-user-ca.reloaded`.
+    Re-runs are therefore no-ops, and a host staged without reload can be
+    flipped later by re-running with the reload switch on.
 * Rollout order: initialize OpenBao, generate the CA, distribute the CA public
   key, stage on one host, reload, prove `ssh -o CertificateFile=...` works in a
   new session **while the old session stays open**, then roll out. Rollback:
@@ -534,7 +539,7 @@ The owner decided: the agent runs on every host, rootless.
 | chuck | agent | bootc, aarch64 (OCI) |
 | larry | agent | bootc |
 | the-red-raktuber | agent later | not reachable over SSH today |
-| ping | agent | non-bootc, runs DNS/UniFi |
+| ping | agent + sshd CA | non-bootc, runs DNS/UniFi |
 | caddy-public | ingress only | public TLS for `openbao.mesh.homelabb.cc` |
 | central-db / Postgres VM | **out of scope** | must not be touched |
 
@@ -582,17 +587,24 @@ key stayed the only unseal material.
 * The CA public key is published at
   `/var/appdata/openbao/config/ssh-user-ca.pub` on the server.
 * `TrustedUserCAKeys` is staged through `tasks/install-sshd-ca.yaml` and was
-  reloaded on `the-freezer`, `likes-it-cold`, `chuck` and `larry`, one host at
-  a time, after `sshd -t` accepted the drop-in. A certificate signed for
-  principal `core` logged in to every host, and key auth still logged in
-  afterwards on every host (the fallback was proven, not assumed).
+  reloaded on `the-freezer`, `likes-it-cold`, `chuck`, `larry` and `ping`,
+  one host at a time, after `sshd -t` accepted the drop-in. A certificate
+  signed for principal `core` logged in to every host, and key auth still
+  logged in afterwards on every host (the fallback was proven, not assumed).
 * Signing a key:
   `bao write -field=signed_key ssh-client-signer/sign/homelab-user public_key=... valid_principals=core ttl=30m`
   (or `scripts/bao-ssh-sign.sh`), then
   `ssh -i <key> -o CertificateFile=<key>-cert.pub core@<host>`.
 * Rollback: remove `/etc/ssh/sshd_config.d/60-openbao-user-ca.conf` and
   `systemctl reload sshd`. `authorized_keys` is untouched the whole time.
-* `ping` is not rolled out (optional host); its `sshd` still uses key auth.
+* `ping` was rolled out on 2026-12-21 with the same procedure: it is
+  AlmaLinux 10 (not bootc), its `sshd_config` includes
+  `/etc/ssh/sshd_config.d/*.conf`, and the play normalized that directory from
+  0700 to 0755. The play was run in two phases (`openbao_sshd_reload=false`,
+  then `true`): `sshd -T` showed `trustedusercakeys` and
+  `pubkeyauthentication yes`, a signed certificate logged in after the reload
+  (sshd PID unchanged, so it was a reload and not a restart), key auth still
+  logged in, the old session stayed open, and a third run reported no changes.
 
 ### LAN ingress (listener live, path blocked at the gateway)
 
@@ -631,8 +643,8 @@ key stayed the only unseal material.
   rendering `ssh-user-ca.pub` into `/var/lib/vault/openbao-agent/rendered/`.
 * Every host uses `https://10.8.10.237:8200` with the homelab CA at
   `/var/lib/vault/openbao-agent/ca.pem`.
-* `ping` is not a bootc host and gets no baseline; it is only a member of the
-  `openbao_agent` group. Its sshd CA rollout is still optional and untouched.
+* `ping` is not a bootc host and gets no baseline; it is a member of the
+  `openbao_agent` group and its sshd now trusts the OpenBao user CA as well.
 
 ### WARP reachability for remote peers (2026-12-21)
 
