@@ -1,0 +1,88 @@
+---
+# Deploys the OpenBao server on the-freezer as a rootful Podman quadlet.
+#
+# This only installs and starts the server: it stays uninitialized and sealed.
+# Initialization, unsealing and key custody are deliberate owner actions and
+# are not automated here.
+- name: Ensure the OpenBao config directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Data and logs are handed to the image's unprivileged user by the quadlet's
+# :U mount option, so ownership is deliberately left alone on later runs.
+- name: Ensure the OpenBao data and log directories exist
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: data, mode: "0700" }
+    - { path: logs, mode: "0750" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Render the OpenBao server configuration
+  ansible.builtin.template:
+    src: files/services/openbao/config/server.hcl
+    dest: "{{ openbao_server_root }}/config/openbao.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_server_config
+
+- name: Ensure the OpenBao quadlet directory exists
+  ansible.builtin.file:
+    path: /etc/containers/systemd/openbao
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao server quadlet
+  ansible.builtin.copy:
+    src: files/services/openbao/quadlets/openbao.container
+    dest: /etc/containers/systemd/openbao/openbao.container
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_server_quadlet
+
+- name: Load and start the OpenBao server
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: openbao.service
+    enabled: true
+    state: started
+
+# A restart seals OpenBao, so configuration changes are reported but never
+# applied automatically.
+- name: Report a pending OpenBao restart
+  ansible.builtin.debug:
+    msg: >-
+      OpenBao configuration changed. Restart openbao.service deliberately:
+      a restart seals the server and requires the unseal keys.
+  when: openbao_server_config is changed or openbao_server_quadlet is changed
+
+- name: Wait for the OpenBao API
+  ansible.builtin.command:
+    argv: [podman, exec, openbao, bao, status, -format=json]
+  register: openbao_status
+  changed_when: false
+  failed_when: false
+  retries: 12
+  delay: 5
+  until: openbao_status.rc in [0, 2]
+
+- name: Show the OpenBao server state
+  ansible.builtin.debug:
+    msg: >-
+      OpenBao on {{ inventory_hostname }}:
+      initialized={{ (openbao_status.stdout | from_json).initialized }},
+      sealed={{ (openbao_status.stdout | from_json).sealed }},
+      storage={{ (openbao_status.stdout | from_json).storage_type | default('unknown') }}.
+      Initialization and unsealing are deliberate owner actions.
+  when: openbao_status.stdout is search('^\{')

@@ -1,0 +1,28 @@
+[Unit]
+Description=OpenBao secrets server
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=openbao
+Image=quay.io/openbao/openbao:2.7.4
+# The image defaults to a development server; run the real server against the
+# configuration in /openbao/config (the entrypoint adds -config for "server").
+Exec=server
+Network=host
+Environment=BAO_ADDR=http://127.0.0.1:8200
+# Data and logs are already handed to the container user with :U below, and
+# the config mount is read-only, so the entrypoint's chown attempts are noise.
+Environment=SKIP_CHOWN=1
+# Config stays root-owned and read-only. Data and logs are handed to the
+# image's unprivileged openbao user with :U.
+Volume=/var/appdata/openbao/config:/openbao/config:z,ro
+Volume=/var/appdata/openbao/data:/openbao/data:U,z
+Volume=/var/appdata/openbao/logs:/openbao/logs:U,z
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=multi-user.target

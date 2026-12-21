@@ -1,0 +1,36 @@
+---
+# OpenBao rollout. See files/services/openbao/README.md for the plan and the
+# decisions that are still open.
+#
+# Safe defaults:
+#   openbao_server_enabled  deploy/start the (sealed, uninitialized) server
+#   openbao_agent_enabled   deploy the per-host agent (needs AppRole creds)
+#   openbao_ssh_configure   configure the SSH secrets engine (needs a token)
+- name: OpenBao server (the-freezer)
+  hosts: the-freezer
+  become: true
+  vars:
+    openbao_server_root: /var/appdata/openbao
+    openbao_server_enabled: true
+    openbao_ssh_configure: false
+  tasks:
+    - name: Install the OpenBao server
+      when: openbao_server_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-server.yaml
+
+    - name: Configure the SSH secrets engine
+      when: openbao_ssh_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-ssh.yaml
+
+- name: OpenBao agent (fleet)
+  hosts: init
+  become: true
+  gather_facts: false
+  vars:
+    openbao_agent_root: /etc/openbao-agent
+    openbao_agent_rendered_root: /var/lib/openbao/rendered
+    openbao_agent_enabled: false
+  tasks:
+    - name: Install the OpenBao agent
+      when: openbao_agent_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent.yaml
