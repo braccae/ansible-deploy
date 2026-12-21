@@ -31,7 +31,7 @@ The following services are deployed by this project:
 *   **Technitium**: DNS server.
 *   **Trilium Next**: Notes.
 *   **Unifi**: The Unifi Network Application (legacy; ping now runs the manually installed UniFi OS Server).
-*   **Vault**: A secret management tool from HashiCorp.
+*   **OpenBao**: A secrets management tool (the open-source Vault fork), running rootless on the-freezer with TPM-backed auto-unseal. See `files/services/openbao/README.md`.
 *   **Vaultwarden**: An unofficial Bitwarden server implementation.
 *   **Webtop / Webtop Alma**: Browser-in-a-container desktops.
 *   **Windmill**: An open-source developer platform to build production-grade workflows and UIs from scripts.

@@ -1,0 +1,12 @@
+{
+  "key_type": "ca",
+  "allow_user_certificates": true,
+  "allowed_users": "*",
+  "default_user": "core",
+  "default_extensions": {
+    "permit-pty": "",
+    "permit-port-forwarding": ""
+  },
+  "ttl": "30m",
+  "max_ttl": "8h"
+}

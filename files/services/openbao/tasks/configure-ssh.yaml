@@ -1,0 +1,130 @@
+---
+# Configures the SSH secrets engine for signed user certificates.
+#
+# Gated by openbao_ssh_configure and requires openbao_token, a token with
+# sudo/root capability on the SSH mount. The CA private key never leaves
+# OpenBao; only the CA public key is written out.
+#
+# This does NOT change sshd. Hosts only accept certificates once
+# TrustedUserCAKeys points at the public key written below - an owner decision.
+- name: Require an OpenBao token
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_ssh_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the SSH client signer
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, enable, -path=ssh-client-signer, ssh]
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'ssh-client-signer/' not in (openbao_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the SSH CA public key
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -field=public_key, ssh-client-signer/config/ca]
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ssh_ca
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Generate the SSH CA keypair inside OpenBao
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, write, ssh-client-signer/config/ca, generate_signing_key=true]
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_ssh_ca.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Read the SSH CA public key after generation
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -field=public_key, ssh-client-signer/config/ca]
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ssh_ca_public
+  changed_when: false
+  no_log: true
+
+- name: Ensure the OpenBao policy directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the SSH role definition
+  ansible.builtin.copy:
+    src: files/services/openbao/config/ssh-role-homelab-user.json
+    dest: "{{ openbao_server_root }}/config/ssh-role-homelab-user.json"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the agent SSH CA policy
+  ansible.builtin.copy:
+    src: files/services/openbao/config/policies/agent-ssh-ca.hcl
+    dest: "{{ openbao_server_root }}/config/policies/agent-ssh-ca.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the homelab-user SSH role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - ssh-client-signer/roles/homelab-user
+      - "@/openbao/config/ssh-role-homelab-user.json"
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  changed_when: true
+  no_log: true
+
+- name: Write the agent SSH CA policy
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - openbao-agent-ssh-ca
+      - /openbao/config/policies/agent-ssh-ca.hcl
+  environment:
+    BAO_TOKEN: "{{ openbao_token }}"
+  changed_when: true
+  no_log: true
+
+- name: Publish the SSH user CA public key
+  ansible.builtin.copy:
+    content: "{{ openbao_ssh_ca_public.stdout }}\n"
+    dest: "{{ openbao_server_root }}/ssh-user-ca.pub"
+    owner: root
+    group: root
+    mode: "0644"

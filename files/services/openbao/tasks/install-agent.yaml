@@ -1,0 +1,119 @@
+---
+# Deploys the per-host OpenBao agent as a rootless Podman quadlet owned by
+# the "vault" user (owner decision: agent on every host, rootless).
+#
+# Gated by openbao_agent_enabled. It needs credentials that only exist after
+# the server is initialized and unsealed:
+#   openbao_agent_address    e.g. https://openbao.mesh.homelabb.cc
+#   openbao_agent_role_id    AppRole role ID
+#   openbao_agent_secret_id  AppRole secret ID (vaulted, never committed)
+- name: Require the OpenBao agent settings
+  ansible.builtin.assert:
+    that:
+      - openbao_agent_address is defined
+      - openbao_agent_address | length > 0
+      - openbao_agent_role_id is defined
+      - openbao_agent_role_id | length > 0
+      - openbao_agent_secret_id is defined
+      - openbao_agent_secret_id | length > 0
+    fail_msg: >-
+      openbao_agent_enabled needs openbao_agent_address,
+      openbao_agent_role_id and openbao_agent_secret_id. Keep the AppRole
+      values in vaulted vars; never commit them.
+
+- name: Install the dedicated OpenBao user
+  ansible.builtin.include_tasks: files/services/openbao/tasks/install-user.yaml
+
+- name: Ensure the OpenBao agent directories exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ openbao_agent_root }}", mode: "0700" }
+    - { path: "{{ openbao_agent_root }}/templates", mode: "0700" }
+    - { path: "{{ openbao_agent_rendered_root }}", mode: "0750" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Render the OpenBao agent configuration
+  ansible.builtin.template:
+    src: files/services/openbao/config/agent.hcl
+    dest: "{{ openbao_agent_root }}/agent.hcl"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0600"
+
+- name: Install the OpenBao server CA certificate for the agent
+  ansible.builtin.copy:
+    src: "{{ openbao_agent_ca_cert_src }}"
+    dest: "{{ openbao_agent_root }}/ca.pem"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  when: openbao_agent_ca_cert_src | default('') | length > 0
+
+- name: Install the SSH user CA agent template
+  ansible.builtin.copy:
+    src: files/services/openbao/config/templates/ssh-user-ca.ctmpl
+    dest: "{{ openbao_agent_root }}/templates/ssh-user-ca.ctmpl"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0600"
+
+- name: Write the AppRole role ID
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_role_id }}"
+    dest: "{{ openbao_agent_root }}/role-id"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0600"
+  no_log: true
+
+- name: Write the AppRole secret ID
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_secret_id }}"
+    dest: "{{ openbao_agent_root }}/secret-id"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0600"
+  no_log: true
+
+- name: Ensure the OpenBao user quadlet directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd"
+    state: directory
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0755"
+
+- name: Install the rootless OpenBao agent quadlet
+  ansible.builtin.template:
+    src: files/services/openbao/quadlets/openbao-agent.container
+    dest: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd/openbao-agent.container"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+
+- name: Reload the OpenBao user manager
+  ansible.builtin.command:
+    argv: [systemctl, --user, daemon-reload]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"
+  changed_when: false
+
+- name: Start the OpenBao agent
+  ansible.builtin.systemd_service:
+    name: openbao-agent.service
+    scope: user
+    state: started
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"

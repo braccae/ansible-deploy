@@ -1,0 +1,125 @@
+---
+# Installs the host-side TPM unseal helper for the OpenBao static seal.
+#
+# The TPM is used by the system manager, not handed to the workload: the
+# OpenBao image is Alpine and carries no TPM stack, and a secrets server does
+# not need raw TPM access. systemd-creds encrypts the 32-byte static seal key to
+# this host's TPM 2.0 (plus the root-only host key). At boot
+# openbao-unseal.service decrypts it into a tmpfs file owned by the OpenBao
+# service user, and the user's quadlet hands it to the container as a Podman
+# secret.
+- name: Require an enabled seal
+  ansible.builtin.assert:
+    that:
+      - openbao_seal_enabled | default(false) | bool
+    quiet: true
+
+- name: Ensure the OpenBao configuration directory exists
+  ansible.builtin.file:
+    path: /etc/openbao
+    state: directory
+    owner: root
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0750"
+
+- name: Ensure the OpenBao helper directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check the TPM-sealed unseal credential
+  ansible.builtin.stat:
+    path: "{{ openbao_seal_credential_path | default('/etc/openbao/unseal.cred') }}"
+  register: openbao_seal_credential
+
+- name: Require a key file when no TPM credential exists yet
+  ansible.builtin.assert:
+    that:
+      - openbao_seal_provision_key_file | default('') | length > 0
+    fail_msg: >-
+      No TPM-sealed unseal credential exists. Provide the owner's 32-byte seal
+      key with -e openbao_seal_provision_key_file=<path on the host>; the key is
+      sealed to the TPM and never committed.
+    quiet: true
+  when: not openbao_seal_credential.stat.exists
+
+- name: Check the source seal key file
+  ansible.builtin.stat:
+    path: "{{ openbao_seal_provision_key_file | default('') }}"
+  register: openbao_seal_source_key
+  when: openbao_seal_provision_key_file | default('') | length > 0
+
+- name: Require a 32-byte seal key
+  ansible.builtin.assert:
+    that:
+      - openbao_seal_source_key.stat.exists
+      - openbao_seal_source_key.stat.size == 32
+    fail_msg: >-
+      openbao_seal_provision_key_file must be an existing 32-byte key file
+      (for example from openssl rand -out unseal.key 32).
+    quiet: true
+  when: openbao_seal_provision_key_file | default('') | length > 0
+
+# /dev/tpmrm0 is the TPM resource manager (root:tss). /dev/tpm0 is the
+# single-session device and is not what systemd-creds should use.
+- name: Check the TPM resource manager
+  ansible.builtin.stat:
+    path: "{{ openbao_tpm2_device | default('/dev/tpmrm0') }}"
+  register: openbao_tpm2
+
+- name: Require the TPM resource manager
+  ansible.builtin.assert:
+    that:
+      - openbao_tpm2.stat.exists
+    fail_msg: >-
+      {{ openbao_tpm2_device | default('/dev/tpmrm0') }} does not exist. Check
+      the host TPM (tpm2 device is usually /dev/tpmrm0, not /dev/tpm0).
+    quiet: true
+  when: openbao_seal_provision_key_file | default('') | length > 0
+
+- name: Seal the static unseal key to the TPM
+  ansible.builtin.command:
+    argv:
+      - systemd-creds
+      - encrypt
+      - "--with-key=host+tpm2"
+      - "--tpm2-device={{ openbao_tpm2_device | default('/dev/tpmrm0') }}"
+      - "--name=openbao-unseal"
+      - "{{ openbao_seal_provision_key_file }}"
+      - "{{ openbao_seal_credential_path | default('/etc/openbao/unseal.cred') }}"
+    creates: "{{ openbao_seal_credential_path | default('/etc/openbao/unseal.cred') }}"
+  no_log: true
+  when: openbao_seal_provision_key_file | default('') | length > 0
+
+- name: Protect the TPM-sealed credential
+  ansible.builtin.file:
+    path: "{{ openbao_seal_credential_path | default('/etc/openbao/unseal.cred') }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Install the TPM unseal helper
+  ansible.builtin.template:
+    src: files/services/openbao/scripts/openbao-tpm-unseal.sh
+    dest: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}/openbao-tpm-unseal.sh"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the TPM unseal unit
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/openbao-unseal.service
+    dest: /etc/systemd/system/openbao-unseal.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Load the TPM unseal unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: openbao-unseal.service
+    enabled: true
+    state: started
