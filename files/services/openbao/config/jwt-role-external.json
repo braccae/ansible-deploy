@@ -1,0 +1,12 @@
+{
+  "role_type": "jwt",
+  "bound_audiences": {{ [openbao_cf_access_aud] | to_json }},
+  "bound_claims": {
+    "common_name": {{ [openbao_client.common_name] | to_json }}
+  },
+  "user_claim": "common_name",
+  "token_policies": {{ [openbao_client.policy] | to_json }},
+  "token_ttl": {{ openbao_external_token_ttl | default(900) | int }},
+  "token_max_ttl": {{ openbao_external_token_max_ttl | default(3600) | int }},
+  "token_no_default_policy": true
+}

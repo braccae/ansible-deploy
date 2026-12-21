@@ -1,0 +1,129 @@
+---
+# One Cloudflare Access machine client: a JWT role bound to the service
+# token's common_name (and the shared application AUD) plus its own
+# least-privilege policy. Included by configure-external-access.yaml with
+# openbao_client set.
+- name: Install the JWT policy definition for {{ openbao_client.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/external-jwt.hcl
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_client.policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed policy definition for {{ openbao_client.name }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_client.policy }}.hcl"
+  register: openbao_client_policy_file
+
+- name: Read the current policy for {{ openbao_client.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_client.policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_client_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the policy for {{ openbao_client.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_client.policy }}"
+      - "/openbao/config/policies/{{ openbao_client.policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_client_policy_current.rc != 0 or
+    openbao_client_policy_current.stdout | trim !=
+    openbao_client_policy_file.content | b64decode | trim
+  changed_when: true
+  no_log: true
+
+- name: Install the JWT role definition for {{ openbao_client.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/jwt-role-external.json
+    dest: "{{ openbao_server_root }}/config/jwt-role-{{ openbao_client.name }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the current JWT role for {{ openbao_client.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/jwt/role/{{ openbao_client.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_client_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current JWT role for {{ openbao_client.name }}
+  ansible.builtin.set_fact:
+    openbao_client_role: >-
+      {{ ((openbao_client_role_current.stdout | from_json).data)
+         if openbao_client_role_current.rc == 0 else {} }}
+
+- name: Write the JWT role for {{ openbao_client.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/jwt/role/{{ openbao_client.name }}"
+      - "@/openbao/config/jwt-role-{{ openbao_client.name }}.json"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_client_role_current.rc != 0 or
+    openbao_client_role.bound_audiences | default([]) != [openbao_cf_access_aud] or
+    (openbao_client_role.bound_claims | default({})).get('common_name', []) != [openbao_client.common_name] or
+    openbao_client_role.token_policies | default([]) != [openbao_client.policy] or
+    openbao_client_role.user_claim | default('') != 'common_name' or
+    openbao_client_role.token_ttl | default(0) | int != openbao_external_token_ttl | int or
+    openbao_client_role.token_max_ttl | default(0) | int != openbao_external_token_max_ttl | int or
+    not (openbao_client_role.token_no_default_policy | default(false))
+  changed_when: true
+  no_log: true

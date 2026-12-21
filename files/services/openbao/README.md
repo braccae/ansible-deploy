@@ -28,6 +28,9 @@ Read-only checks against the live hosts and the repo:
   The listener serves **TLS on `10.8.10.237:8200`** (homelab internal CA, see
   below), and the seal is the `static` TPM-backed auto-unseal
   (`seal_type=static`).
+* The **JWT auth method** is enabled for Cloudflare Access (`jwt/` mount,
+  `jwks_url` and `bound_issuer` for the `leo-banjo` team, two machine roles
+  bound to the Access service token client IDs; see "External access" below).
 * `the-freezer` has a TPM 2.0 (`tpm_crb`): `/dev/tpm0` is `tss:root 0660` and
   `/dev/tpmrm0` (the resource manager) is `root:tss 0660`. The host runs
   systemd 257, whose `systemd-creds` can encrypt to the TPM
@@ -194,8 +197,9 @@ must not cross the LAN in the clear. The owner approved end-to-end TLS through
 
 ### Ingress status (2026-12-21)
 
-Steps 1-4 below were done live on 2026-12-21 except Cloudflare Access, which
-is deliberately not configured yet; step 5 is blocked on the network.
+Steps 1-4 below were done live on 2026-12-21, and the Cloudflare Access JWT
+side was configured on 2026-12-21 as well (see "External access" below);
+step 5 is still blocked on the network.
 
 1. ~~Initialize OpenBao~~ (done). Cloudflare Access for the hostname is **not**
    configured yet - the hostname has no public DNS record, so it is not
@@ -235,53 +239,83 @@ client ──► Cloudflare Access (service token or SSO)
               │  validates the caller, adds Cf-Access-Jwt-Assertion
               ▼
         caddy-public (openbao.mesh.homelabb.cc)
-              │  hands the assertion to OpenBao
+              │  passes Cf-Access-Jwt-Assertion through
               ▼
         OpenBao JWT auth method
               │  verifies RS256 signature against Access JWKS
-              │  iss == https://<team>.cloudflareaccess.com
+              │  iss == https://leo-banjo.cloudflareaccess.com
               │  aud == the Access application AUD
               │  common_name bound per client
               ▼
         short-lived token (15m, max 1h) with a least-privilege policy
 ```
 
-* **Access JWKS**: `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`
+* **Access JWKS**: `https://leo-banjo.cloudflareaccess.com/cdn-cgi/access/certs`
   (rotated by Cloudflare; keys are selected by `kid`). No static keys are
   stored in OpenBao.
 * **Claims**: Access application tokens carry `aud` (application AUD tag),
   `iss` (team domain), `type` (`app` or `org`), `sub` and `exp`; service
   tokens additionally carry `common_name` (the `CF-Access-Client-Id`) and an
   empty `sub`. Human SSO tokens carry `email` instead of `common_name`.
-* **Roles**: one JWT role per client class, each bound to its own Access
-  application AUD (and, for service tokens, to `common_name`), with
+* **Roles**: one JWT role per machine client, each bound to the shared
+  OpenBao Access application AUD and to its own `common_name`, with
   `token_ttl=15m`, `token_max_ttl=1h`, `token_no_default_policy=true`, and a
   policy that contains only the paths that client needs. No shared role
   between runners and Workers.
-* **Header handoff**: OpenBao's JWT login takes the assertion in the request
-  body (`jwt=`), not from `Cf-Access-Jwt-Assertion`. One of these must bridge
-  it (owner choice):
-  1. Caddy on `caddy-public` rewrites the login request body with
-     `request_body { set ... }` (Caddy >= 2.10, experimental), copying the
-     header placeholder;
-  2. a tiny Worker (or the client itself) reads the assertion and posts it to
-     `/v1/auth/jwt/login`;
-  3. clients present a JWT they obtained themselves (the `CF_Authorization`
+* **Header path**: Access injects `Cf-Access-Jwt-Assertion` on every request
+  to the protected hostname, and Caddy passes it through unchanged. OpenBao's
+  JWT login does **not** read that header: `POST /v1/auth/jwt/login` takes the
+  assertion in the body (`jwt=`). The assertion therefore has to move from the
+  header into the body at the caller (or a tiny bridge):
+  1. the client reads `Cf-Access-Jwt-Assertion` and posts it as `jwt`;
+  2. a small Worker does the same on the client's behalf;
+  3. the client presents a JWT it obtained itself (the `CF_Authorization`
      cookie value).
-* Access policies should use one service token per client and a separate
-  Access application per trust domain, so a leaked token is scoped and
-  revocable in Cloudflare without touching OpenBao.
+  No automatic header rewrite is configured in Caddy today.
+* Access has one service token per client (`openbao-github-runners`,
+  `openbao-workers`), so a leaked token is scoped and revocable in Cloudflare
+  without touching OpenBao.
 
-### Groundwork in this increment
+### Applied configuration (2026-12-21)
 
-* `config/policies/external-jwt.hcl` - least-privilege policy (token
-  self-renew only; per-client paths stay commented until needed).
-* `config/jwt-role-external-ci.json` - role template (AUD-bound,
-  `common_name`-bound, short TTLs, no default policy).
-* `tasks/configure-external-access.yaml` - gated off
-  (`openbao_external_access_configure: false`) and needs an OpenBao token: it
-  enables the JWT mount, sets `jwks_url`/`bound_issuer`, and writes the policy
-  and role. It exposes nothing publicly.
+Real values, all non-secret. The service token **secrets** are not in the
+repo and were not needed to configure OpenBao:
+
+| Item | Value |
+| --- | --- |
+| Team domain / `bound_issuer` | `https://leo-banjo.cloudflareaccess.com` |
+| `jwks_url` | `https://leo-banjo.cloudflareaccess.com/cdn-cgi/access/certs` |
+| Access application | `OpenBao` |
+| Application AUD | `75690fe9168b0043fa055a60cec1a02de2f86df3b4ec10e048c669aee75d15e9` |
+| Service token `openbao-github-runners` | client_id `a73099f614bac708ec762c39402266ed.access` |
+| Service token `openbao-workers` | client_id `7d79742d5018956a936ce4f70df99a4d.access` |
+
+`openbao_external_access_configure` is now `true` in `openbao.yaml` and the
+play carries the values above. `tasks/configure-external-access.yaml` (with
+`tasks/configure-external-client.yaml` per client) enables the `jwt/` mount
+only when missing, writes `auth/jwt/config` only when `jwks_url`/`bound_issuer`
+differ, and writes each policy/role only when its content or bindings differ.
+It runs as the `vault` user with `XDG_RUNTIME_DIR=/run/user/2802` and needs
+`openbao_token` (root/sudo on the auth mount) - never commit it.
+
+One JWT role and policy per machine client, no shared role:
+
+| Client | JWT role | Policy | Bound `common_name` |
+| --- | --- | --- | --- |
+| GitHub runners | `github-runners` | `openbao-github-runners` | `a73099f614bac708ec762c39402266ed.access` |
+| Workers | `workers` | `openbao-workers` | `7d79742d5018956a936ce4f70df99a4d.access` |
+
+Each role binds the shared application `aud`, uses `common_name` as
+`user_claim`, `token_ttl=900` (15m), `token_max_ttl=3600` (1h) and
+`token_no_default_policy=true`. The policies start with token self-lookup and
+self-renew only; per-client paths are added narrowly when a client needs them
+(the commented examples in `config/policies/external-jwt.hcl`).
+
+Verified on the-freezer on 2026-12-21 by reading back `auth list`,
+`auth/jwt/config`, both roles and both policies; no token or secret was
+printed. A real login still needs a service token secret, which is
+deliberately not in the repo.
+
 * The Caddy block and the Access application stay owner-gated (see above).
 
 ## Unseal: TPM-backed static seal
@@ -723,10 +757,12 @@ Still open:
    pipeline - an owner choice.
 3. **Root token** - confirm the owner keeps it and revokes it after setup, or
    designates another custodian.
-4. **External access details** - Cloudflare team domain, Access application
-   AUD tag, service token `common_name`s, and which client gets which policy
-   paths; plus how the `Cf-Access-Jwt-Assertion` header is handed to OpenBao.
-   Not configured yet (deliberately).
+4. **External access details** - the team domain, AUD, service token
+   `common_name`s and the per-client roles/policies are configured (see
+   "Applied configuration"). Still open: which client gets which non-empty
+   policy paths, and which header handoff to build (client posts the
+   assertion as `jwt`, a Worker bridge, or self-obtained JWT). Nothing is
+   exposed publicly until the LAN ingress in item 2 works.
 5. **Backups** - give pg19 a dump (borgmatic stanza above), enable
    `openbao_backup_enabled` for Raft only if the backend changes, and include
    the TPM-sealed credential (never the plaintext key) in host backups.

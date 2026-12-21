@@ -1,9 +1,11 @@
-# Least-privilege policy for ephemeral clients that authenticate through
-# Cloudflare Access (JWT auth method, role "external-ci").
+# Least-privilege policy for {{ openbao_client.name }}, authenticated through
+# Cloudflare Access and the JWT auth method (role "{{ openbao_client.name }}").
 #
-# Keep this list empty of broad paths: every client gets only the paths it
-# actually uses, and a separate role/policy if its needs differ. No policy
-# here may touch sys/, auth/ configuration, or the SSH CA private key.
+# Access service tokens are machine credentials: this policy starts with the
+# token self-service paths only. Every client gets its own policy, so a new
+# need is added here (or in a separate policy) without widening another
+# client. No policy here may touch sys/, auth/ configuration, or the SSH CA
+# private key.
 path "auth/token/lookup-self" {
   capabilities = ["read"]
 }
@@ -12,10 +14,8 @@ path "auth/token/renew-self" {
   capabilities = ["update"]
 }
 
-# Examples - uncomment and narrow per client:
-# path "kv/data/ci/github-actions" {
+# Per-client paths: uncomment and narrow when {{ openbao_client.name }} needs
+# them.
+# path "kv/data/ci/{{ openbao_client.name }}" {
 #   capabilities = ["read"]
-# }
-# path "ssh-client-signer/sign/ci" {
-#   capabilities = ["create", "update"]
 # }

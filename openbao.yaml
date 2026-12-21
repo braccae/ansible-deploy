@@ -70,12 +70,27 @@
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
     openbao_backup_enabled: false
     openbao_ssh_configure: false
-    openbao_external_access_configure: false
-    openbao_cf_access_team_domain: ""
-    openbao_cf_access_aud: ""
-    openbao_cf_access_ci_common_name: ""
-    openbao_external_token_ttl: 15m
-    openbao_external_token_max_ttl: 1h
+    # External access: Cloudflare Access fronts openbao.mesh.homelabb.cc and
+    # injects Cf-Access-Jwt-Assertion. Only non-secret identifiers are here:
+    # the team domain, the Access application AUD and the service token client
+    # IDs. Service token secrets never go in the repo.
+    openbao_external_access_configure: true
+    openbao_cf_access_team_domain: https://leo-banjo.cloudflareaccess.com
+    openbao_cf_access_jwks_url: https://leo-banjo.cloudflareaccess.com/cdn-cgi/access/certs
+    openbao_cf_access_aud: 75690fe9168b0043fa055a60cec1a02de2f86df3b4ec10e048c669aee75d15e9
+    # One JWT role and policy per machine client. Access puts the service
+    # token's client_id in common_name and leaves sub empty, so each role
+    # binds exactly one common_name.
+    openbao_external_clients:
+      - name: github-runners
+        common_name: a73099f614bac708ec762c39402266ed.access
+        policy: openbao-github-runners
+      - name: workers
+        common_name: 7d79742d5018956a936ce4f70df99a4d.access
+        policy: openbao-workers
+    # Seconds: 15 minutes and 1 hour.
+    openbao_external_token_ttl: 900
+    openbao_external_token_max_ttl: 3600
     # Cloudflare WARP owns an nftables table that drops traffic between WARP
     # peers. A peer host (chuck, 10.16.0.174) reaches this TLS listener over
     # the LAN, so keep a port-only exception plus a symmetric reply route
