@@ -20,19 +20,32 @@ First initialization needs `pg19_superuser_password` in vaulted host/group vars
 
 ### Where the superuser password lives
 
-The repo's inventory convention is `inventory/group_vars/all.yml` (gitignored,
-next to `hosts.yml`) for shared secrets and `inventory/host_vars/<host>.yaml`
-for host-specific ones:
+`inventory/` is gitignored, so the value never enters git. It is stored
+ansible-vault encrypted **inline** in the host's vars file, under the same
+`pg19_superuser_password` name the role reads (shared values could go to
+`inventory/group_vars/all.yml`, host-specific ones to
+`inventory/host_vars/<host>.yaml`):
 
 ```yaml
-# inventory/group_vars/all.yml
-pg19_superuser_password: "..."   # never commit this file
+# inventory/host_vars/<host>.yaml
+pg19_superuser_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          ...
 ```
 
-The role only reads `pg19_superuser_password`; it is used on the first
-`initdb` and for the deployment checks. Use `ansible-vault` (or whatever
-encrypts the inventory on the operator's machine) for the file. There is no
-`vault.example` in this repo; this section is the placeholder documentation.
+Encrypt it in place instead of pasting a plaintext value (the prompt reads the
+secret from stdin so it is not kept in shell history):
+
+```bash
+ansible-vault encrypt_string --stdin-name pg19_superuser_password \
+  --vault-password-file "$ANSIBLE_VAULT_PASSWORD_FILE"
+```
+
+The vault password is supplied through `ANSIBLE_VAULT_PASSWORD_FILE`
+(see `ansible.cfg`); it is never committed. With the value vaulted, the role
+needs no change: it still reads `pg19_superuser_password`, on the first
+`initdb` and for the deployment checks. Changing the secret later does not
+change the database password.
 
 ## Design
 
