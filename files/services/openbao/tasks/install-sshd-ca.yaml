@@ -1,0 +1,88 @@
+---
+# Stages TrustedUserCAKeys for the OpenBao SSH user CA (owner-approved).
+#
+# Nothing here disables an existing method: password/key authentication and
+# authorized_keys stay as they are, so a bad CA can only add login failures,
+# never remove a working one. The drop-in is validated with `sshd -t` and
+# removed again if the configuration does not parse. The reload is a separate
+# switch (openbao_sshd_reload) so the change can be staged, tested with a
+# signed certificate, and only then flipped.
+- name: Require the SSH user CA public key
+  ansible.builtin.assert:
+    that:
+      - openbao_sshd_ca_public_key | default('') | length > 0
+    fail_msg: >-
+      openbao_sshd_ca_enabled needs openbao_sshd_ca_public_key (the
+      ssh-client-signer CA public key from OpenBao).
+    quiet: true
+
+- name: Ensure the sshd drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao SSH user CA public key
+  ansible.builtin.copy:
+    content: "{{ openbao_sshd_ca_public_key }}\n"
+    dest: /etc/ssh/openbao_user_ca.pub
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Stage the TrustedUserCAKeys drop-in
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ansible-deploy openbao). Owner-approved signed
+      # user certificates; existing key/password auth is deliberately untouched.
+      TrustedUserCAKeys /etc/ssh/openbao_user_ca.pub
+    dest: /etc/ssh/sshd_config.d/60-openbao-user-ca.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_sshd_dropin
+
+- name: Validate the sshd configuration
+  ansible.builtin.command:
+    argv: [sshd, -t]
+  register: openbao_sshd_test
+  changed_when: false
+  failed_when: false
+
+- name: Confirm public key login stays enabled
+  ansible.builtin.command:
+    argv: [sshd, -T]
+  register: openbao_sshd_effective
+  changed_when: false
+  when: openbao_sshd_test.rc == 0
+
+- name: Remove the drop-in again when sshd rejects it
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/60-openbao-user-ca.conf
+    state: absent
+  when: openbao_sshd_test.rc != 0
+
+- name: Stop when the sshd configuration is invalid
+  ansible.builtin.fail:
+    msg: >-
+      sshd -t rejected the staged TrustedUserCAKeys drop-in; it was removed
+      and sshd was not reloaded. Output: {{ openbao_sshd_test.stderr | default('') }}
+  when: openbao_sshd_test.rc != 0
+
+- name: Stop when the staged configuration would disable public key login
+  ansible.builtin.fail:
+    msg: >-
+      The effective sshd configuration after staging has
+      PubkeyAuthentication disabled; refusing to continue. Remove
+      /etc/ssh/sshd_config.d/60-openbao-user-ca.conf.
+  when:
+    - openbao_sshd_test.rc == 0
+    - openbao_sshd_effective.stdout is not search('(?m)^pubkeyauthentication yes$')
+
+- name: Flip the sshd CA change live
+  ansible.builtin.systemd_service:
+    name: "{{ openbao_sshd_service | default('sshd.service') }}"
+    state: reloaded
+  when: openbao_sshd_reload | default(false) | bool

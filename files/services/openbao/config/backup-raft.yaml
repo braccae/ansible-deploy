@@ -1,0 +1,31 @@
+# Borgmatic backup of the OpenBao Raft store as an online snapshot.
+#
+# Installed by files/services/openbao/tasks/install-server.yaml when
+# openbao_backup_enabled is true and storage is Raft. The snapshot is written
+# through the running server (bao operator raft snapshot save), archived by
+# Borg, and deleted afterwards. A Raft data directory is never copied
+# directly.
+#
+# The snapshot is encrypted by OpenBao's barrier, but it is useless without
+# the unseal/seal key: keep the TPM-sealed credential (and the owner's offline
+# copy of the seal key) in the same backup scope as this archive.
+<<: !include /etc/borgmatic/common.yaml
+
+archive_name_format: 'openbao-{now}'
+
+source_directories:
+    - {{ openbao_server_root }}/snapshots
+
+commands:
+    - before: configuration
+      when:
+        - create
+      run:
+        - >-
+          {vault_helper} podman exec openbao
+          bao operator raft snapshot save /openbao/snapshots/openbao.snap
+    - after: configuration
+      when:
+        - create
+      run:
+        - find {{ openbao_server_root }}/snapshots -maxdepth 1 -type f -name '*.snap' -delete

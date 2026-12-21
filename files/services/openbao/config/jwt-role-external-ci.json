@@ -1,0 +1,14 @@
+{
+  "role_type": "jwt",
+  "bound_audiences": ["{{ openbao_cf_access_aud }}"],
+{% if openbao_cf_access_ci_common_name | default('') | length > 0 %}
+  "bound_claims": {
+    "common_name": ["{{ openbao_cf_access_ci_common_name }}"]
+  },
+{% endif %}
+  "user_claim": "common_name",
+  "token_policies": ["openbao-external"],
+  "token_ttl": "{{ openbao_external_token_ttl | default('15m') }}",
+  "token_max_ttl": "{{ openbao_external_token_max_ttl | default('1h') }}",
+  "token_no_default_policy": true
+}

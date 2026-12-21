@@ -28,13 +28,13 @@
   when: openbao_legacy_container.rc == 0
 
 # Replacing the data is only safe while the server has never been initialized.
-# Once it has, its Raft data is the real secrets store and must be migrated.
+# Once it has, its storage is the real secrets store and must be migrated.
 - name: Refuse to replace an initialized OpenBao server
   ansible.builtin.assert:
     that:
       - openbao_legacy_status.rc in [0, 2]
       - not (openbao_legacy_status.stdout | from_json).initialized
-      - (openbao_legacy_status.stdout | from_json).storage_type == 'raft'
+      - (openbao_legacy_status.stdout | from_json).storage_type in ['raft', 'postgresql']
     fail_msg: >-
       The existing rootful OpenBao server is initialized or unreadable. Its
       data is not disposable; stop and migrate it deliberately.
@@ -67,7 +67,7 @@
   failed_when: false
   when: openbao_legacy_container.rc == 0
 
-# The previous server was verified uninitialized above: its Raft data is an
+# The previous server was verified uninitialized above: its storage is an
 # empty barrier with no secrets, so it is discarded rather than migrated.
 - name: Remove the disposable uninitialized OpenBao directories
   ansible.builtin.file:
@@ -90,8 +90,43 @@
     - { path: config, mode: "0700" }
     - { path: data, mode: "0700" }
     - { path: logs, mode: "0750" }
+    - { path: snapshots, mode: "0700" }
   loop_control:
     label: "{{ item.path }}"
+
+- name: Require the PostgreSQL storage settings
+  ansible.builtin.assert:
+    that:
+      - openbao_pg_connection_url is defined
+      - openbao_pg_connection_url | length > 0
+    fail_msg: >-
+      openbao_storage_backend=postgresql needs openbao_pg_connection_url in
+      vaulted vars. Create the role and database first with
+      config/postgres-init.sql (see README.md).
+    quiet: true
+  when: (openbao_storage_backend | default('raft')) == 'postgresql'
+
+- name: Create the OpenBao PostgreSQL connection secret
+  containers.podman.podman_secret:
+    name: "{{ openbao_pg_secret_name | default('openbao_pg_connection') }}"
+    data: "{{ openbao_pg_connection_url }}"
+    state: present
+    skip_existing: false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+  no_log: true
+  when: (openbao_storage_backend | default('raft')) == 'postgresql'
+
+- name: Install the PostgreSQL bootstrap SQL
+  ansible.builtin.copy:
+    src: files/services/openbao/config/postgres-init.sql
+    dest: "{{ openbao_server_root }}/config/postgres-init.sql"
+    owner: root
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0640"
+  when: (openbao_storage_backend | default('raft')) == 'postgresql'
 
 - name: Render the OpenBao server configuration
   ansible.builtin.template:
@@ -101,6 +136,46 @@
     group: "{{ openbao_user | default('vault') }}"
     mode: "0600"
   register: openbao_server_config
+
+- name: Ensure the OpenBao TLS directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/tls"
+    state: directory
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0700"
+  when: not (openbao_tls_disable | default(true) | bool)
+
+- name: Require TLS source files when the listener TLS is enabled
+  ansible.builtin.assert:
+    that:
+      - openbao_tls_cert_src | default('') | length > 0
+      - openbao_tls_key_src | default('') | length > 0
+    fail_msg: >-
+      openbao_tls_disable=false needs openbao_tls_cert_src and
+      openbao_tls_key_src (controller-side files for
+      openbao.mesh.homelabb.cc).
+    quiet: true
+  when: not (openbao_tls_disable | default(true) | bool)
+
+- name: Install the OpenBao listener certificate
+  ansible.builtin.copy:
+    src: "{{ openbao_tls_cert_src }}"
+    dest: "{{ openbao_server_root }}/config/tls/server.crt"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  when: not (openbao_tls_disable | default(true) | bool)
+
+- name: Install the OpenBao listener key
+  ansible.builtin.copy:
+    src: "{{ openbao_tls_key_src }}"
+    dest: "{{ openbao_server_root }}/config/tls/server.key"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0600"
+  no_log: true
+  when: not (openbao_tls_disable | default(true) | bool)
 
 - name: Install the TPM unseal helper
   ansible.builtin.include_tasks: files/services/openbao/tasks/install-tpm-unseal.yaml
@@ -131,6 +206,26 @@
     group: root
     mode: "0755"
   when: openbao_seal_enabled | default(false) | bool
+
+- name: Ensure the borgmatic drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/borgmatic.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: openbao_backup_enabled | default(false) | bool
+
+- name: Install the OpenBao Raft snapshot backup
+  ansible.builtin.template:
+    src: files/services/openbao/config/backup-raft.yaml
+    dest: /etc/borgmatic.d/openbao.yaml
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - openbao_backup_enabled | default(false) | bool
+    - (openbao_storage_backend | default('raft')) == 'raft'
 
 - name: Reload the OpenBao user manager
   ansible.builtin.command:

@@ -3,13 +3,20 @@
 # decisions that are still open.
 #
 # Safe defaults:
-#   openbao_server_enabled  deploy/start the (sealed, uninitialized) server
-#   openbao_seal_enabled    wire the TPM static seal (needs a provisioned key)
-#   openbao_agent_enabled   deploy the per-host agent (needs AppRole creds)
-#   openbao_ssh_configure   configure the SSH secrets engine (needs a token)
+#   openbao_server_enabled           deploy/start the (sealed, uninitialized) server
+#   openbao_seal_enabled             wire the TPM static seal (needs a provisioned key)
+#   openbao_storage_backend          raft (default) or postgresql
+#   openbao_tls_disable              true: loopback-only listener without TLS
+#   openbao_agent_enabled            deploy the per-host agent (needs AppRole creds)
+#   openbao_sshd_ca_enabled          stage TrustedUserCAKeys (owner-approved)
+#   openbao_sshd_reload              also reload sshd (flip it live)
+#   openbao_ssh_configure            configure the SSH secrets engine (needs a token)
+#   openbao_external_access_configure configure JWT auth for Cloudflare Access
+#   openbao_backup_enabled           install the Raft snapshot -> Borg config
 #
-# The seal key is never a playbook variable value: point
-# openbao_seal_provision_key_file at a root-only file on the target host.
+# Secrets are never playbook variable values: the seal key is a root-only file
+# on the target host (openbao_seal_provision_key_file), the PostgreSQL URL and
+# the AppRole credentials come from vaulted vars.
 - name: OpenBao server (the-freezer)
   hosts: the-freezer
   become: true
@@ -28,7 +35,30 @@
     openbao_seal_provision_key_file: ""
     openbao_tpm2_device: /dev/tpmrm0
     openbao_script_dir: /etc/openbao/scripts
+    # Storage. PostgreSQL is fully supported by OpenBao 2.7 but needs a role,
+    # database and password first (config/postgres-init.sql). Raft stays the
+    # default until the owner provisions them; see README.md.
+    openbao_storage_backend: raft
+    openbao_pg_ha_enabled: false
+    openbao_pg_max_parallel: 128
+    openbao_pg_max_idle_connections: 16
+    openbao_pg_secret_name: openbao_pg_connection
+    # openbao_pg_connection_url comes from vaulted vars (never this file).
+    # TLS. End-to-end TLS to caddy-public is owner-approved but stays off
+    # while the listener is loopback-only (before initialization).
+    openbao_tls_disable: true
+    openbao_tls_cert_src: ""
+    openbao_tls_key_src: ""
+    openbao_tls_cert_file: /openbao/config/tls/server.crt
+    openbao_tls_key_file: /openbao/config/tls/server.key
+    openbao_backup_enabled: false
     openbao_ssh_configure: false
+    openbao_external_access_configure: false
+    openbao_cf_access_team_domain: ""
+    openbao_cf_access_aud: ""
+    openbao_cf_access_ci_common_name: ""
+    openbao_external_token_ttl: 15m
+    openbao_external_token_max_ttl: 1h
   tasks:
     - name: Install the OpenBao server
       when: openbao_server_enabled | bool
@@ -38,15 +68,33 @@
       when: openbao_ssh_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-ssh.yaml
 
+    - name: Configure external (Cloudflare Access) JWT authentication
+      when: openbao_external_access_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-external-access.yaml
+
 - name: OpenBao agent (fleet)
   hosts: init
   become: true
   gather_facts: false
   vars:
-    openbao_agent_root: /etc/openbao-agent
-    openbao_agent_rendered_root: /var/lib/openbao/rendered
+    openbao_user: vault
+    openbao_user_home: /var/lib/vault
+    openbao_subid_start: 2300000
+    openbao_subid_count: 65536
+    openbao_agent_root: "{{ openbao_user_home }}/openbao-agent"
+    openbao_agent_rendered_root: "{{ openbao_agent_root }}/rendered"
     openbao_agent_enabled: false
+    openbao_agent_ca_cert: ""
+    openbao_agent_ca_cert_src: ""
+    openbao_sshd_ca_enabled: false
+    openbao_sshd_reload: false
+    # openbao_sshd_ca_public_key comes from the generated SSH CA.
+    openbao_sshd_service: sshd.service
   tasks:
     - name: Install the OpenBao agent
       when: openbao_agent_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent.yaml
+
+    - name: Stage the OpenBao SSH user CA in sshd
+      when: openbao_sshd_ca_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-sshd-ca.yaml

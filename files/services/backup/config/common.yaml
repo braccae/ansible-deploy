@@ -9,6 +9,9 @@ constants:
     proxy_helper: /usr/bin/systemd-run --user --machine=proxy@ --wait --pipe --collect --unit="borgmatic-proxy-helper"
     media_helper: /usr/bin/systemd-run --user --machine=media@ --wait --pipe --collect --unit="borgmatic-media-helper"
     virt_helper: /usr/bin/systemd-run --user --machine=virt@ --wait --pipe --collect --unit="borgmatic-virt-helper"
+    # OpenBao runs rootless as the "vault" user (linger enabled), so hooks
+    # that need the server (Raft snapshot) go through that user manager.
+    vault_helper: /usr/bin/systemd-run --user --machine=vault@ --wait --pipe --collect --unit="borgmatic-vault-helper"
     centraldb: podman exec -i --user root systemd-postgres
 
 repositories:

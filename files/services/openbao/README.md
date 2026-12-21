@@ -8,6 +8,15 @@ This document is the plan plus the record of the rollout. Decisions that need
 the owner are listed at the end; nothing in this directory makes a
 secret-bearing decision on its own.
 
+## Owner answers (recorded 2026-12-20)
+
+| Item | Owner answer | State in this increment |
+| --- | --- | --- |
+| TLS ingress | `caddy-public` at `openbao.mesh.homelabb.cc` is approved, **end-to-end TLS** (no plaintext LAN hop) | Caddy block staged (commented) in `files/services/proxy/config/caddy-public/caddyfile.d/50-mesh.caddyfile`; OpenBao TLS listener support is wired but stays off while the listener is loopback-only |
+| Host sshd auth | Switch to `TrustedUserCAKeys` signed by the OpenBao SSH CA is approved (**signed certificates**) | Staged: drop-in is installed and validated with `sshd -t` only when enabled, and the reload is a separate switch. Existing key/password auth is never disabled |
+| Agent | Runs on **every host, rootless** | Agent quadlet and tasks now run rootless as the `vault` user; still gated off until AppRole credentials exist |
+| Storage | Owner prefers the **Postgres instance** over Raft so it is covered by Postgres backups | Verified supported in 2.7. The only backed-up Postgres is the central one, which is out of scope; the in-scope pg19 has no backup yet. PostgreSQL storage is fully wired behind `openbao_storage_backend=postgresql`, Raft stays the live default until the owner provisions the DB and its dump. Details below |
+
 ## What exists today (checked 2026-12-20)
 
 Read-only checks against the live hosts and the repo:
@@ -22,9 +31,18 @@ Read-only checks against the live hosts and the repo:
   (`systemd-analyze has-tpm2` reports `yes`). Secure Boot is disabled.
 * `sshd` on the hosts in scope is public-key only (`ping` also allows
   passwords), with no `TrustedUserCAKeys` and no Vault/OpenBao integration.
-* `the-freezer` also runs the central Postgres (`pgvector/pgvector:pg17`) and
-  the rootful proxy as Podman quadlets. It is the only host with central
-  services.
+  On `the-freezer`, `sshd -T` reports `pubkeyauthentication yes`,
+  `passwordauthentication no`, `trustedusercakeys none`.
+* `the-freezer` also runs the central Postgres (`pgvector/pgvector:pg17`, as
+  the rootful `systemd-postgres` container) and the rootful proxy as Podman
+  quadlets. It is the only host with central services.
+* The per-host PostgreSQL 19 (`pg19` role, rootless under the `db` user) is
+  live on `the-freezer`: Unix socket `/run/pg19`, TCP `127.0.0.1:5433`, data in
+  `/var/home/db/appdata/pg19/data`. Its hardened image has `psql` but **no
+  `pg_dump`**, and the host has no Postgres client.
+* Borgmatic on `the-freezer` has `/etc/borgmatic.d/postgres_core.yaml` (dumps
+  every database from the central Postgres), `auth.yaml` and `20-nocodb.yaml`.
+  There is **no backup configuration for pg19**.
 * `files/services/vault/` (the legacy HashiCorp Vault service) has been
   removed; see "Legacy Vault service" below.
 
@@ -33,50 +51,195 @@ Read-only checks against the live hosts and the repo:
 ```
                  mesh.homelabb.cc (public CA cert)
  users/browsers ───────────────► caddy-public (ping, 10.8.255.10)
-                                      │  reverse_proxy (see TLS below)
-                                      ▼
-                                 OpenBao server (the-freezer, 10.8.10.237:8200)
+  ephemeral clients                  │  reverse_proxy (end-to-end TLS)
+ (GitHub runners,                    ▼
+  Workers) ──► Cloudflare Access ─► OpenBao server (the-freezer, 10.8.10.237:8200)
                                       ▲
                                       │  AppRole + template rendering
-                       OpenBao agent on each host (systemd quadlet)
+                       OpenBao agent on each host (rootless, vault user)
 ```
 
-### Storage backend
+## Storage backend
 
-**Recommendation: integrated Raft storage (`storage "raft"`).**
+### What OpenBao 2.7 supports (verified 2026-12-20)
 
-* One node today in `/var/appdata/openbao/data`; Raft supports HA later by
-  adding nodes, and is the OpenBao-recommended production backend.
-* It has no dependency on Postgres, so this work does not touch the central
-  Postgres VM and does not wait for the per-server Postgres rollout.
-* Back it up with `bao operator raft snapshot save`, not by copying files, and
-  store the snapshot in Borg (a borgmatic pre-hook can produce it).
+The PostgreSQL physical storage backend is supported and documented at
+<https://openbao.org/docs/configuration/storage/postgresql>:
 
-If the owner prefers a database backend, it must be the-freezer's own new
-Postgres under the per-server policy - never the central VM. The Postgres
-storage backend is supported but adds a dependency and does not give Raft's
-simple HA/backup story.
+* **Production ready** in 2.7, with paginated lists and transactional storage.
+  Minimum PostgreSQL 9.5; legacy upsert support was dropped in 2.4.
+* **HA and horizontal scalability** are supported as of **2.7.0**
+  (`ha_enabled = true`, an `openbao_ha_locks` table, and `cluster_addr` plus a
+  listener `cluster_address` for read-enabled standbys). One active writer;
+  standbys can serve reads (`disable_standby_reads` turns that off).
+* OpenBao creates `openbao_kv_store` and `openbao_ha_locks` itself when the
+  database role may CREATE. `skip_create_table = true` is for a restricted
+  role with the DDL applied by hand.
+* **Backup caveat**: there is no `bao operator` snapshot API for this
+  backend. Back it up with PostgreSQL tooling - `pg_dump` (logical,
+  per-database), `pg_basebackup`/WAL archiving (physical, PITR), or the
+  database's own snapshots. Restore while OpenBao is stopped. The audit log
+  lives outside the database, and the **barrier seal key is not in the
+  database**: a dump without the unseal/seal key cannot be restored into a
+  usable server. The TPM credential (and the owner's offline key copy) must be
+  in the same backup scope.
+* Raft instead has `bao operator raft snapshot save`, a built-in consistent
+  snapshot; Raft data directories must never be copied directly.
 
-### TLS and caddy-public ingress
+### Which Postgres is backed up
+
+* **Central Postgres** (`systemd-postgres` on `the-freezer`, also reachable on
+  the `central-db` address): backed up. `/etc/borgmatic.d/postgres_core.yaml`
+  dumps all of its databases to Borg with `pg_dump`.
+* **Per-host pg19** (`127.0.0.1:5433` on `the-freezer`): **not backed up**.
+  No borgmatic config references it, and neither the image nor the host has a
+  `pg_dump` binary.
+
+So the instance that already has real Postgres backups is the central one -
+and it is explicitly out of scope for OpenBao: this rollout never touches the
+central Postgres VM, its container or its data. Using it would also put secrets
+infrastructure on the shared database that every other service uses.
+
+### Decision
+
+* **Raft stays the live default for now.** It is initialized nowhere yet, so
+  either backend is still a free choice; Raft is the only one with a complete,
+  tested backup path today (see below).
+* **PostgreSQL is fully wired** behind one variable
+  (`openbao_storage_backend: postgresql` in `openbao.yaml`). `server.hcl`
+  renders the `storage "postgresql"` stanza, the Quadlet receives the whole
+  connection URL as a Podman secret (`BAO_PG_CONNECTION_URL`), and the
+  bootstrap SQL is in `config/postgres-init.sql`. Switch with:
+  `ansible-playbook openbao.yaml --limit the-freezer -e openbao_storage_backend=postgresql`
+  after putting `openbao_pg_connection_url` in vaulted vars and creating the
+  role/database on pg19.
+* **Before switching**, give pg19 a dump of its own: the hardened image has no
+  `pg_dump`, so use a matching client container (or install a 19 client on the
+  host):
+  ```sh
+  podman run --rm --network host -e PGPASSWORD -i docker.io/library/postgres:19 \
+    pg_dump -h 127.0.0.1 -p 5433 -U openbao -Fc openbao > openbao.dump
+  # restore with OpenBao stopped, into an empty database:
+  # podman run --rm --network host -e PGPASSWORD -i docker.io/library/postgres:19 \
+  #   pg_restore -h 127.0.0.1 -p 5433 -U openbao -d openbao --clean --if-exists < openbao.dump
+  ```
+  The matching borgmatic stanza (needs a systemd credential `openbao_pg` and a
+  `postgres:19` client image):
+  ```yaml
+  postgresql_databases:
+    - name: openbao
+      hostname: 127.0.0.1
+      port: 5433
+      username: openbao
+      password: "{credential systemd openbao_pg}"
+      format: custom
+      pg_dump_command: "podman run --rm --network host -e PGPASSWORD -i docker.io/library/postgres:19 pg_dump"
+  ```
+* If the owner later wants to move an initialized server between backends, use
+  `bao operator migrate` with `storage_source`/`storage_destination` stanzas
+  (documented by OpenBao); it is not needed while the server is uninitialized.
+
+### Raft snapshots to Borg
+
+`config/backup-raft.yaml` is installed as `/etc/borgmatic.d/openbao.yaml` when
+`openbao_backup_enabled` is true and storage is Raft. A borgmatic
+`before: configuration` hook runs
+`bao operator raft snapshot save /openbao/snapshots/openbao.snap` through the
+`vault` user manager, the snapshot directory (`/var/appdata/openbao/snapshots`,
+mounted into the container) is archived by Borg, and a post hook deletes it.
+Snapshots are encrypted by the barrier; keep the TPM-sealed credential and the
+offline seal key copy in the same backup scope. It is gated off until the
+server is initialized, because a sealed server cannot take a snapshot. The
+`{vault_helper}` constant is in `files/services/backup/config/common.yaml`, so
+deploy the backup service as well when enabling this.
+
+## TLS and caddy-public ingress
 
 Rules: OpenBao must never serve plaintext off loopback, and tokens/secrets
-must not cross the LAN in the clear.
+must not cross the LAN in the clear. The owner approved end-to-end TLS through
+`caddy-public` at `openbao.mesh.homelabb.cc`.
 
 * `caddy-public` already terminates public TLS for `*.mesh.homelabb.cc`
-  (Cloudflare DNS-01). Add `openbao.mesh.homelabb.cc` to
+  (Cloudflare DNS-01). The `openbao.mesh.homelabb.cc` block is staged as a
+  comment in
   `files/services/proxy/config/caddy-public/caddyfile.d/50-mesh.caddyfile`.
-* The hop from `caddy-public` to `the-freezer` should also be TLS. Recommended
-  end state: OpenBao's listener serves TLS with a certificate for
-  `openbao.mesh.homelabb.cc` (Let's Encrypt via the existing Cloudflare token,
-  renewed by a timer), and Caddy verifies it as `reverse_proxy
-  https://10.8.10.237:8200`. DNS can stay pointed at `caddy-public`.
-* Interim option, only with the owner's agreement: Caddy terminates TLS and
-  proxies plain HTTP to OpenBao on the trusted LAN. This is simpler but sends
-  tokens in the clear across the homelab network.
+* The hop from `caddy-public` to `the-freezer` is also TLS: OpenBao's listener
+  serves TLS on `10.8.10.237:8200` and Caddy proxies to
+  `https://10.8.10.237:8200`. `server.hcl` already supports this through
+  `openbao_tls_disable=false` plus cert/key paths; `install-server.yaml` copies
+  the controller-side cert/key into the server config directory.
+* Certificate choice for the LAN hop (owner input):
+  1. A publicly trusted certificate for `openbao.mesh.homelabb.cc` on
+     `the-freezer` (Let's Encrypt DNS-01 needs the Cloudflare token there), or
+  2. a certificate from a small homelab internal CA, with its CA certificate
+     given to Caddy via `tls_trusted_ca_certs` (the commented block shows it).
 * **Today**: the listener is bound to `127.0.0.1:8200` with TLS off (loopback
-  only) and no Caddy block is added, because an uninitialized OpenBao must not
+  only) and no Caddy block is active, because an uninitialized OpenBao must not
   be reachable - whoever reaches the init screen first would own the root
-  token. Ingress is wired only after initialization.
+  token. Ingress goes live only after initialization, with Cloudflare Access in
+  front.
+
+## External access: Cloudflare Access + JWT auth
+
+Goal: ephemeral clients (GitHub Actions runners, Cloudflare Workers) must be
+able to get short-lived OpenBao tokens without a long-lived AppRole secret ID
+stored in CI.
+
+### Design (owner's suggestion, verified against OpenBao 2.7)
+
+```
+client ──► Cloudflare Access (service token or SSO)
+              │  validates the caller, adds Cf-Access-Jwt-Assertion
+              ▼
+        caddy-public (openbao.mesh.homelabb.cc)
+              │  hands the assertion to OpenBao
+              ▼
+        OpenBao JWT auth method
+              │  verifies RS256 signature against Access JWKS
+              │  iss == https://<team>.cloudflareaccess.com
+              │  aud == the Access application AUD
+              │  common_name bound per client
+              ▼
+        short-lived token (15m, max 1h) with a least-privilege policy
+```
+
+* **Access JWKS**: `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`
+  (rotated by Cloudflare; keys are selected by `kid`). No static keys are
+  stored in OpenBao.
+* **Claims**: Access application tokens carry `aud` (application AUD tag),
+  `iss` (team domain), `type` (`app` or `org`), `sub` and `exp`; service
+  tokens additionally carry `common_name` (the `CF-Access-Client-Id`) and an
+  empty `sub`. Human SSO tokens carry `email` instead of `common_name`.
+* **Roles**: one JWT role per client class, each bound to its own Access
+  application AUD (and, for service tokens, to `common_name`), with
+  `token_ttl=15m`, `token_max_ttl=1h`, `token_no_default_policy=true`, and a
+  policy that contains only the paths that client needs. No shared role
+  between runners and Workers.
+* **Header handoff**: OpenBao's JWT login takes the assertion in the request
+  body (`jwt=`), not from `Cf-Access-Jwt-Assertion`. One of these must bridge
+  it (owner choice):
+  1. Caddy on `caddy-public` rewrites the login request body with
+     `request_body { set ... }` (Caddy >= 2.10, experimental), copying the
+     header placeholder;
+  2. a tiny Worker (or the client itself) reads the assertion and posts it to
+     `/v1/auth/jwt/login`;
+  3. clients present a JWT they obtained themselves (the `CF_Authorization`
+     cookie value).
+* Access policies should use one service token per client and a separate
+  Access application per trust domain, so a leaked token is scoped and
+  revocable in Cloudflare without touching OpenBao.
+
+### Groundwork in this increment
+
+* `config/policies/external-jwt.hcl` - least-privilege policy (token
+  self-renew only; per-client paths stay commented until needed).
+* `config/jwt-role-external-ci.json` - role template (AUD-bound,
+  `common_name`-bound, short TTLs, no default policy).
+* `tasks/configure-external-access.yaml` - gated off
+  (`openbao_external_access_configure: false`) and needs an OpenBao token: it
+  enables the JWT mount, sets `jwks_url`/`bound_issuer`, and writes the policy
+  and role. It exposes nothing publicly.
+* The Caddy block and the Access application stay owner-gated (see above).
 
 ## Unseal: TPM-backed static seal
 
@@ -124,6 +287,36 @@ Why this design:
 * The TPM is used by the host's system manager, where the TPM stack and the
   root-only host key already exist. The workload never gets raw TPM access.
 
+### Why the TPM stays in the host system manager
+
+The TPM is not passed into the OpenBao container, by design:
+
+1. **The image has no TPM stack.** OpenBao's image is Alpine with no
+   `tpm2-tss`, no `tpm2-tools` and no PKCS#11 module. A TPM-backed seal inside
+   the container would need a custom image with those packages plus a
+   PKCS#11 provider plugin build.
+2. **There is no native TPM seal.** OpenBao 2.7 supports PKCS#11 only as an
+   external KMS plugin. That requires a key created in a PKCS#11 token
+   (`tpm2-pkcs11`), a token PIN (another secret), and the plugin binary.
+3. **Access control.** `/dev/tpmrm0` is `root:tss 0660`. Rootless Podman drops
+   supplementary groups, so the `vault` user would need `tss` membership plus
+   `GroupAdd=keep-groups`, a device cgroup rule and SELinux handling.
+4. **Least privilege.** A container with raw TPM access can create/evict
+   objects, exhaust the TPM or interfere with every other TPM user on the
+   host. `systemd-creds` gives OpenBao only the decrypted 32 bytes.
+5. **The key already lives in the right place.** `systemd-creds` binds the
+   credential to the host installation key and the TPM, and decrypts it once
+   at boot; the container gets only the unseal key it needs.
+
+**What passing it in would take** (if the owner wants it): add `vault` to
+`tss`; `GroupAdd=keep-groups` and `Device=/dev/tpmrm0` in the Quadlet (with a
+device cgroup rule and SELinux label); a custom OpenBao image with
+`tpm2-tss`/`tpm2-tools` and a PKCS#11 KMS plugin; initialize a `tpm2-pkcs11`
+token on the host and store its PIN as another secret; configure
+`seal "pkcs11"` with the token and key. That is more moving parts than the
+current helper for no additional protection - the TPM still trusts root on the
+host, and root can read the tmpfs key anyway.
+
 ### TPM device and rootless access
 
 `the-freezer` exposes `/dev/tpm0` (`tss:root`) and `/dev/tpmrm0`
@@ -151,7 +344,7 @@ manager touches the TPM.
    the container as `/run/secrets/openbao_unseal`, OpenBao reads it through the
    static seal and unseals itself, and `ExecStartPost` removes the secret.
 
-A restart of `openbao.service` repeats steps 4; a reboot repeats all of them.
+A restart of `openbao.service` repeats step 4; a reboot repeats all of them.
 
 ### Threat model
 
@@ -197,22 +390,29 @@ from the host.
 
 ## Dedicated `vault` user
 
-The OpenBao server runs as `vault` (named after the original project), a
-regular user with:
+The OpenBao server - and now the agent on every host - runs as `vault` (named
+after the original project), a regular user with:
 
 * subordinate UID/GID range `2300000:65536` in `/etc/subuid` and
   `/etc/subgid` (required by rootless Podman),
-* lingering enabled, so `user@<uid>.service` and the Quadlet start at boot,
-* home `/var/lib/vault`, which holds the user's Quadlet and rootless
+* lingering enabled, so `user@<uid>.service` and the Quadlets start at boot,
+* home `/var/lib/vault`, which holds the user's Quadlets and rootless
   container storage.
 
-`/var/appdata/openbao/{config,data,logs}` are owned by `vault`; the container
-runs as root inside the rootless namespace (mapped to `vault` on the host), so
-Raft data and audit logs are written as `vault`.
+`/var/appdata/openbao/{config,data,logs,snapshots}` are owned by `vault`; the
+container runs as root inside the rootless namespace (mapped to `vault` on the
+host), so data and audit logs are written as `vault`.
 
 The TPM unseal helper is the one root unit. It must run as root because
 `/var/lib/systemd/credential.secret` is root-only; it hands only the 32-byte
 key to `vault`.
+
+**Known issue (found 2026-12-20)**: on `the-freezer`, `vault`'s subordinate
+range (`2300000:65536`) is the same as `auth`'s. Overlapping subuid ranges let
+two users' rootless containers map each other's files. Fixing it means picking
+a free range (the fleet convention is uid * 1000), running
+`podman system migrate` as `vault`, and restarting the OpenBao container - a
+maintenance-window change that is not made in this increment.
 
 **Migration**: the previous rootful server was verified uninitialized
 (`initialized=false`, `sealed=true`, `storage_type=raft`) before anything was
@@ -221,37 +421,54 @@ discarded. An initialized server makes the play fail instead.
 
 ## SSH auth method
 
-**Recommendation: SSH secrets engine in signed-certificate mode
-(`ssh-client-signer`), not OTP.**
+The owner approved the SSH secrets engine in signed-certificate mode
+(`ssh-client-signer`), not OTP.
 
 * OpenBao holds the CA key; users sign their own public key for a short TTL
   (`bao write ssh-client-signer/sign/homelab-user public_key=...`) and load
   the certificate into `ssh-agent`. Script:
   `files/services/openbao/scripts/bao-ssh-sign.sh`.
-* Hosts verify the certificate with `TrustedUserCAKeys` in `sshd`. **That sshd
-  change is deliberately not made in this increment** - it is a host auth
-  change and needs the owner's approval. Keep `authorized_keys` working until
-  certificate login is proven on every host, to avoid lockout.
+* Hosts verify the certificate with `TrustedUserCAKeys` in `sshd`.
+  `tasks/install-sshd-ca.yaml` stages this safely:
+  * it only runs with `openbao_sshd_ca_enabled: true` (default false),
+  * it installs the CA public key and a `60-openbao-user-ca.conf` drop-in,
+  * it never disables password/key auth or `authorized_keys`,
+  * it validates with `sshd -t` and removes the drop-in again if sshd
+    rejects it,
+  * it refuses to continue if the effective config would disable public key
+    authentication,
+  * it only reloads sshd when `openbao_sshd_reload: true` (default false).
+* Rollout order: initialize OpenBao, generate the CA, distribute the CA public
+  key, stage on one host, reload, prove `ssh -o CertificateFile=...` works in a
+  new session **while the old session stays open**, then roll out. Rollback:
+  remove the drop-in and `systemctl reload sshd`.
 * The OTP mode (`vault-ssh-helper` on every host, `AuthenticationMethods` in
-  sshd) is more invasive and needs a helper installed on each host; it is the
-  fallback only if the owner prefers it.
+  sshd) stays the fallback only if the owner changes their mind.
 
 ## Per-host agent
 
-**Recommendation: OpenBao Agent as a systemd quadlet, one per host.**
+The owner decided: the agent runs on every host, rootless.
 
-* It authenticates with AppRole (`role-id` in `/etc/openbao-agent`, secret-id
-  delivered by Ansible and stored root-only), keeps the token renewed, and
-  renders templates (initially the SSH user CA public key; later service env
-  files).
+* `quadlets/openbao-agent.container` is a user Quadlet under the `vault`
+  user's systemd manager, like the server. It authenticates with AppRole
+  (`role-id` and `secret-id` in `/var/lib/vault/openbao-agent`, owned by
+  `vault` with mode 0600 - root can read them - delivered by Ansible from
+  vaulted vars), renews its token and renders templates (initially the SSH
+  user CA public key; later service env files).
 * It holds no unseal keys and cannot initialize the server.
-* The scaffold runs it as a rootful system service because it must read
-  root-only credentials and may write files consumed by root services. If the
-  owner wants app-level secrets under service users, add a second, rootless
-  agent per service user later.
-* AppRole roles and secret-ids do not exist until the server is initialized
-  and unsealed, so the agent play is gated off by default
+* Rendered files live in `/var/lib/vault/openbao-agent/rendered` (0750 vault),
+  readable by root services such as sshd. If a non-root service needs a
+  secret, add a second agent or a group-readable render path for that service
+  user rather than loosening this one. When the agent talks TLS with a private
+  CA, set `openbao_agent_ca_cert: /openbao/config/ca.pem` and
+  `openbao_agent_ca_cert_src` (a controller-side file) so the CA is installed
+  with the agent.
+* AppRole roles and secret IDs do not exist until the server is initialized
+  and unsealed, so the agent is gated off by default
   (`openbao_agent_enabled: false`).
+* The play targets the `init` group - the fleet baseline. Add `ping` to that
+  group (or a separate play) when it should get an agent too. The central-db
+  host stays out of scope.
 
 ## Hosts in scope
 
@@ -276,8 +493,9 @@ central Postgres VM. It was inspected before removal:
 * `config/config.hcl` used the Postgres storage backend with a placeholder
   database password.
 * `config/vault_kv_store.sql` and `config/vault_ha_locks.sql` are the Postgres
-  schema for Vault's database backend. They are not used by the Raft-based
-  OpenBao server; the Postgres backend is explicitly out of scope here.
+  schema for Vault's database backend. OpenBao now uses the equivalent
+  `openbao_kv_store`/`openbao_ha_locks` tables, created automatically (see
+  `config/postgres-init.sql`).
 * No playbook or task included the folder.
 
 Nothing in it is useful for this OpenBao deployment, so the whole folder was
@@ -285,50 +503,44 @@ removed. Git history keeps it (`git show 2533376:files/services/vault/...`).
 
 ## What this increment contains
 
-* `quadlets/openbao.container` - rootless server Quadlet for `the-freezer`
-  (`vault` user, `Network=host`, pinned image, no auto-update, static seal via
-  a Podman secret).
-* `config/server.hcl` - Raft storage, loopback listener, file audit device,
-  optional `seal "static"` block.
-* `tasks/install-user.yaml` - the `vault` user, subordinate IDs and linger.
-* `tasks/install-server.yaml` - idempotent install/start and the guarded
-  migration from the old rootful service; it never initializes or unseals.
-* `tasks/install-tpm-unseal.yaml`, `systemd/openbao-unseal.service`,
-  `scripts/openbao-tpm-unseal.sh`, `scripts/openbao-podman-secret.sh` - the
-  TPM-backed key path.
-* `quadlets/openbao-agent.container`, `config/agent.hcl`,
-  `config/templates/ssh-user-ca.ctmpl`, `tasks/install-agent.yaml` - per-host
-  agent scaffold, gated off.
-* `tasks/configure-ssh.yaml`, `config/ssh-role-homelab-user.json`,
-  `config/policies/agent-ssh-ca.hcl` - post-initialization SSH engine setup,
-  gated off.
-* `scripts/bao-ssh-sign.sh` - client helper that signs a key and loads it into
-  `ssh-agent`.
-* `openbao.yaml` - the playbook tying the above together.
+* Owner answers recorded and applied in the README and in the role defaults.
+* Storage: verified PostgreSQL support in 2.7; `server.hcl`, the Quadlet and
+  `install-server.yaml` support `openbao_storage_backend=postgresql` with the
+  connection URL in a Podman secret; `config/postgres-init.sql` bootstraps the
+  role/database; `config/backup-raft.yaml` archives Raft snapshots to Borg.
+* TLS: `install-server.yaml` installs the listener certificate/key when TLS is
+  enabled; the caddy-public block is staged.
+* External access: JWT policy/role templates and a gated configuration task.
+* sshd: `install-sshd-ca.yaml` stages `TrustedUserCAKeys` with validation.
+* Agent: rootless under `vault` on every baseline host.
+* TPM: documented why it stays in the host system manager and what passing it
+  in would take.
 
-Live state after this increment: the server runs rootless as `vault` on
-`the-freezer`, **uninitialized and sealed**, listening on loopback only. The
-TPM static seal was exercised with a provisional key (an initialized
-throwaway instance auto-unsealed across a restart); the owner must provision
-the real seal key before initialization. No root token exists and no sshd
-change was made.
+Live state after this increment: the server still runs rootless as `vault` on
+`the-freezer`, **uninitialized and sealed**, listening on loopback only, with
+Raft storage. No ingress, no sshd change, no agent, no root token. The TPM
+static seal was exercised in the previous increment with a provisional key;
+the owner must provision the real seal key before initialization.
 
 ## Owner decisions
+
+Resolved (2026-12-20): TLS ingress at `openbao.mesh.homelabb.cc` (end-to-end),
+sshd signed certificates, rootless agent on every host, Postgres preference.
+
+Still open:
 
 1. **Seal key custody** - provide/confirm the 32-byte static seal key, keep an
    offline copy, and decide whether to bind it to TPM PCRs (recommended: no
    PCR binding until Secure Boot and measured boot are in place).
-2. **Storage backend** - Raft on `the-freezer` (recommended) or the-freezer's
-   future local Postgres. The central Postgres VM is not an option.
-3. **TLS/ingress** - approve `openbao.mesh.homelabb.cc` on caddy-public and
-   choose end-to-end TLS to OpenBao (recommended) vs Caddy-terminated TLS with
-   a plaintext LAN hop.
+2. **Storage cutover** - keep Raft or switch to pg19 once the owner provides
+   the `openbao` database password and a pg19 `pg_dump` path (client image or
+   host client). The central Postgres is not an option.
+3. **TLS certificate** for the LAN hop - public Let's Encrypt certificate on
+   OpenBao (needs the Cloudflare token there) or an internal CA.
 4. **Root token** - confirm the owner keeps it and revokes it after setup, or
    designates another custodian.
-5. **SSH CA in sshd** - approve adding `TrustedUserCAKeys` (signed certs,
-   recommended) or choose OTP mode. This is the blocker for actually using
-   certificate login.
-6. **Agent scope** - confirm the host list and the rootful agent; decide
-   whether to add rootless per-user agents.
-7. **Backups** - approve Raft snapshots through Borg/borgmatic, and include
-   the TPM-sealed credential (never the plaintext key) in host backups.
+5. **External access details** - Cloudflare team domain, Access application
+   AUD tag, service token `common_name`s, and which client gets which policy
+   paths; plus how the `Cf-Access-Jwt-Assertion` header is handed to OpenBao.
+6. **Backups** - enable `openbao_backup_enabled` after initialization, and
+   include the TPM-sealed credential (never the plaintext key) in host backups.

@@ -14,15 +14,22 @@ Exec=server
 User=0
 Environment=BAO_SKIP_DROP_ROOT=1
 Network=host
-Environment=BAO_ADDR=http://127.0.0.1:8200
+Environment=BAO_ADDR={{ 'https' if not (openbao_tls_disable | default(true) | bool) else 'http' }}://127.0.0.1:8200
 # Data and logs are already owned by the service user, and the config mount is
 # read-only, so the entrypoint's chown attempts are noise.
 Environment=SKIP_CHOWN=1
 Volume={{ openbao_server_root }}/config:/openbao/config:z,ro
 Volume={{ openbao_server_root }}/data:/openbao/data:z
 Volume={{ openbao_server_root }}/logs:/openbao/logs:z
+# Raft snapshots are written here by a borgmatic hook and then archived.
+Volume={{ openbao_server_root }}/snapshots:/openbao/snapshots:z
 {% if openbao_seal_enabled | default(false) | bool %}
 Secret={{ openbao_seal_secret_name | default('openbao_unseal') }},type=mount,target={{ openbao_seal_secret_name | default('openbao_unseal') }}
+{% endif %}
+{% if (openbao_storage_backend | default('raft')) == 'postgresql' %}
+# The whole libpq URL, password included, arrives as an environment variable
+# from a Podman secret; server.hcl never contains it.
+Secret={{ openbao_pg_secret_name | default('openbao_pg_connection') }},type=env,target=BAO_PG_CONNECTION_URL
 {% endif %}
 
 [Service]

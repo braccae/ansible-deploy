@@ -117,3 +117,19 @@ webtop.homelabb.cc {
 	import mesh_tls
 	reverse_proxy http://10.8.10.237:30000
 }
+
+# OpenBao - owner-approved ingress target (end-to-end TLS). Keep this block
+# disabled until the server is initialized: an uninitialized OpenBao lets the
+# first visitor take the root token. Add the Cloudflare Access application
+# (see files/services/openbao/README.md) before the hostname answers publicly.
+# OpenBao's listener is loopback-only today, so the block would answer 502
+# until it is bound to 10.8.10.237:8200 with TLS.
+# openbao.mesh.homelabb.cc {
+# 	import mesh_tls
+# 	reverse_proxy https://10.8.10.237:8200 {
+# 		transport http {
+# 			# Only needed when OpenBao uses a private CA:
+# 			tls_trusted_ca_certs /etc/caddy/openbao-ca.pem
+# 		}
+# 	}
+# }

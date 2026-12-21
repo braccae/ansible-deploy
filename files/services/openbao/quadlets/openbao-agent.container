@@ -8,13 +8,13 @@ ContainerName=openbao-agent
 Image=quay.io/openbao/openbao:2.7.4
 Exec=agent -config=/openbao/config/agent.hcl
 Network=host
-# Runs as root inside the container: it reads root-only AppRole credentials
-# and may render files consumed by root services. The token policy, not the
-# container user, is the security boundary.
+# Rootless: the container's root is the "vault" user on the host. The token
+# policy, not the container user, is the security boundary.
 User=0
-Volume=/etc/openbao-agent:/openbao/config:z,ro
-Volume=/var/lib/openbao/rendered:/openbao/rendered:z
-Volume=/run/openbao-agent:/run/openbao-agent:z
+Volume={{ openbao_agent_root }}:/openbao/config:z,ro
+Volume={{ openbao_agent_rendered_root }}:/openbao/rendered:z
+# %t is the user runtime directory (/run/user/<uid>) of the vault user.
+Volume=%t/openbao-agent:/run/openbao-agent:z
 
 [Service]
 Restart=always
@@ -22,4 +22,4 @@ RuntimeDirectory=openbao-agent
 RuntimeDirectoryMode=0700
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

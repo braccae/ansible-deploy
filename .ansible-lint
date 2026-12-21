@@ -10,6 +10,7 @@ exclude_paths:
   - files/services/centraldb/config/backup.yaml
   - files/services/n8n/config/backup.yaml
   - files/services/nocodb/config/backup.yaml
+  - files/services/openbao/config/backup-raft.yaml
   - files/services/trilium-next/config/backup.yaml
   - files/services/unifi/config/backup.yaml
   - files/services/vaultwarden/config/backup.yaml
