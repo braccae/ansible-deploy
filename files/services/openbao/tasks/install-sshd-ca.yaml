@@ -5,15 +5,33 @@
 # authorized_keys stay as they are, so a bad CA can only add login failures,
 # never remove a working one. The drop-in is validated with `sshd -t` and
 # removed again if the configuration does not parse. The reload is a separate
-# switch (openbao_sshd_reload) so the change can be staged, tested with a
-# signed certificate, and only then flipped.
+# switch (openbao_sshd_reload): it only happens when the staged files changed,
+# and the reloaded checksum is recorded so an already-staged host can be
+# flipped later without reloading sshd on every run.
+#
+# The CA public key normally comes from the server play, but a host can also
+# resolve it from the file its own OpenBao agent rendered. That keeps
+# `--limit <host>` runs working when the server play is not in the run.
+- name: Read the SSH user CA rendered by the OpenBao agent
+  ansible.builtin.slurp:
+    src: "{{ openbao_agent_rendered_root | default('/var/lib/vault/openbao-agent/rendered') }}/ssh-user-ca.pub"
+  register: openbao_sshd_agent_ca
+  failed_when: false
+
+- name: Resolve the SSH user CA public key
+  ansible.builtin.set_fact:
+    openbao_sshd_ca_public_key_resolved: >-
+      {{ (openbao_sshd_ca_public_key | default('') | trim)
+         or (openbao_sshd_agent_ca.content | default('') | b64decode | trim) }}
+
 - name: Require the SSH user CA public key
   ansible.builtin.assert:
     that:
-      - openbao_sshd_ca_public_key | default('') | length > 0
+      - openbao_sshd_ca_public_key_resolved | length > 0
     fail_msg: >-
       openbao_sshd_ca_enabled needs openbao_sshd_ca_public_key (the
-      ssh-client-signer CA public key from OpenBao).
+      ssh-client-signer CA public key from OpenBao) or the ssh-user-ca.pub
+      rendered by the OpenBao agent on this host.
     quiet: true
 
 - name: Ensure the sshd drop-in directory exists
@@ -26,11 +44,12 @@
 
 - name: Install the OpenBao SSH user CA public key
   ansible.builtin.copy:
-    content: "{{ openbao_sshd_ca_public_key }}\n"
+    content: "{{ openbao_sshd_ca_public_key_resolved }}\n"
     dest: /etc/ssh/openbao_user_ca.pub
     owner: root
     group: root
     mode: "0644"
+  register: openbao_sshd_ca_key
 
 - name: Stage the TrustedUserCAKeys drop-in
   ansible.builtin.copy:
@@ -81,8 +100,30 @@
     - openbao_sshd_test.rc == 0
     - openbao_sshd_effective.stdout is not search('(?m)^pubkeyauthentication yes$')
 
+- name: Read the sshd CA reload marker
+  ansible.builtin.slurp:
+    src: /etc/ssh/.openbao-user-ca.reloaded
+  register: openbao_sshd_reload_marker
+  failed_when: false
+
+- name: Note whether sshd still needs the staged CA
+  ansible.builtin.set_fact:
+    openbao_sshd_needs_reload: >-
+      {{ openbao_sshd_reload | default(false) | bool and
+         (openbao_sshd_dropin.checksum ~ ' ' ~ openbao_sshd_ca_key.checksum)
+         != (openbao_sshd_reload_marker.content | default('') | b64decode | trim) }}
+
 - name: Flip the sshd CA change live
   ansible.builtin.systemd_service:
     name: "{{ openbao_sshd_service | default('sshd.service') }}"
     state: reloaded
-  when: openbao_sshd_reload | default(false) | bool
+  when: openbao_sshd_needs_reload | bool
+
+- name: Remember the sshd CA configuration that is live
+  ansible.builtin.copy:
+    content: "{{ openbao_sshd_dropin.checksum }} {{ openbao_sshd_ca_key.checksum }}\n"
+    dest: /etc/ssh/.openbao-user-ca.reloaded
+    owner: root
+    group: root
+    mode: "0600"
+  when: openbao_sshd_needs_reload | bool
