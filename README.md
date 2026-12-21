@@ -21,7 +21,12 @@ The following services are deployed by this project:
 *   **n8n**: A workflow automation tool.
 *   **Nextcloud**: Nextcloud pod (FrankenPHP, Valkey, RabbitMQ, Euro-Office, Postgres, supporting services).
 *   **OpenWebUI**: A user-friendly web interface for LLMs.
-*   **Proxy**: Caddy reverse proxy with Crowdsec and Cloudflare tunnels.
+*   **Proxy**: Caddy reverse proxy with Crowdsec and Cloudflare tunnels. The
+    consolidated public proxy is **caddy-public** (a libvirt VM on ping, VLAN
+    255, managed by `files/services/proxy/tasks/install-caddy-public.yml`).
+    The rootful proxy layouts on the-freezer (pod), chuck (pod) and
+    likes-it-cold (standalone Caddy) are **transitional** and stay modelled
+    until they are retired - they are not the target state.
 *   **Searx-ng**: A privacy-respecting, hackable metasearch engine.
 *   **Technitium**: DNS server.
 *   **Trilium Next**: Notes.

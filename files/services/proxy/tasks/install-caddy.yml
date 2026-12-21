@@ -1,4 +1,6 @@
 ---
+# Transitional: standalone Caddy on likes-it-cold, kept until the proxy is
+# consolidated onto caddy-public.
 # Caddy on a host where the proxy runs standalone (Network=host, /var/appdata).
 - name: Install Caddy proxy
   vars:

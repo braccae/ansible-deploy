@@ -1,0 +1,76 @@
+---
+# Public Caddy proxy - the consolidated proxy target (caddy-public, a
+# libvirt VM on ping). Rootful, single container, Network=host.
+# Variables:
+#   caddy_public_root  config root (default /var/home/core/caddy)
+#   caddy_public_user  owner of the config files (default core)
+- name: Ensure caddy config directory
+  become: true
+  ansible.builtin.file:
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0755'
+    state: directory
+
+- name: Ensure caddyfile.d directory
+  become: true
+  ansible.builtin.file:
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}/caddyfile.d"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0755'
+    state: directory
+
+- name: Ensure caddy data directory
+  become: true
+  ansible.builtin.file:
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}/data"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0755'
+    state: directory
+
+- name: Template Caddy Public Quadlet
+  become: true
+  ansible.builtin.template:
+    src: files/services/proxy/quadlets/caddy-public.container
+    dest: /etc/containers/systemd/caddy.container
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Template Caddy Public main Caddyfile
+  become: true
+  ansible.builtin.template:
+    src: files/services/proxy/config/caddy-public/prod.Caddyfile
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}/prod.Caddyfile"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0644'
+
+- name: Template Caddy Public mesh drop-in
+  become: true
+  ansible.builtin.template:
+    src: files/services/proxy/config/caddy-public/caddyfile.d/50-mesh.caddyfile
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}/caddyfile.d/50-mesh.caddyfile"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0644'
+
+- name: Template Caddy Public env
+  become: true
+  ansible.builtin.template:
+    src: files/services/proxy/config/caddy-public/cf.env
+    dest: "{{ caddy_public_root | default('/var/home/core/caddy') }}/cf.env"
+    owner: "{{ caddy_public_user | default('core') }}"
+    group: "{{ caddy_public_user | default('core') }}"
+    mode: '0600'
+
+- name: Start Caddy Public
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    name: caddy.service
+    state: started
