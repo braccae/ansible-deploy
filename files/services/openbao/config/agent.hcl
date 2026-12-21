@@ -41,7 +41,7 @@ template_config {
 # config/policies/agent-ssh-ca.hcl (or a per-service policy) for each one.
 template {
   source      = "/openbao/config/templates/ssh-user-ca.ctmpl"
-  destination = "/openbao/rendered/ssh-user-ca.pub"
+  destination = "/openbao/config/rendered/ssh-user-ca.pub"
   perms       = "0644"
   backup      = false
 }

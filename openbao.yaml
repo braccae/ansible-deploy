@@ -53,15 +53,21 @@
     # openbao_pg_connection_url is optional: set it (vaulted vars) to create
     # or rotate the Podman secret, or leave it unset when the secret already
     # exists on the host.
-    # TLS. End-to-end TLS to caddy-public is owner-approved but stays off
-    # while the listener is loopback-only (before initialization).
+    # TLS. End-to-end TLS to caddy-public is owner-approved and live on
+    # the-freezer: the listener is on the LAN address with the homelab internal
+    # CA (the public issuer terminates the browser side on caddy-public).
+    # Keep the loopback default for any other host.
     openbao_tls_disable: true
     openbao_listen_address: 127.0.0.1:8200
     openbao_cluster_listen_address: 127.0.0.1:8201
     openbao_tls_cert_src: ""
     openbao_tls_key_src: ""
+    # Optional CA certificate for the listener (private CA only). It is also
+    # what the in-container CLI trusts (BAO_CACERT).
+    openbao_tls_ca_src: ""
     openbao_tls_cert_file: /openbao/config/tls/server.crt
     openbao_tls_key_file: /openbao/config/tls/server.key
+    openbao_tls_ca_file: /openbao/config/tls/ca.crt
     openbao_backup_enabled: false
     openbao_ssh_configure: false
     openbao_external_access_configure: false
@@ -79,6 +85,20 @@
       when: openbao_ssh_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-ssh.yaml
 
+    # The CA public key is not a secret and is published by configure-ssh.yaml.
+    # Reading it here lets the fleet play below stage sshd without a second
+    # owner-supplied value.
+    - name: Read the published SSH user CA public key
+      ansible.builtin.slurp:
+        src: "{{ openbao_server_root }}/config/ssh-user-ca.pub"
+      register: openbao_ssh_ca_file
+      failed_when: false
+
+    - name: Remember the SSH user CA public key for the fleet play
+      ansible.builtin.set_fact:
+        openbao_ssh_ca_public_key: "{{ openbao_ssh_ca_file.content | b64decode | trim }}"
+      when: openbao_ssh_ca_file.content is defined
+
     - name: Configure external (Cloudflare Access) JWT authentication
       when: openbao_external_access_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-external-access.yaml
@@ -90,16 +110,28 @@
   vars:
     openbao_user: vault
     openbao_user_home: /var/lib/vault
-    openbao_subid_start: 2300000
+    # Fleet convention: uid * 1000. vault is uid 2802 on every host that runs
+    # it, so the range is 2802000 - the same as the server play. (2300000 was
+    # the old range and collides with auth.)
+    openbao_subid_start: 2802000
     openbao_subid_count: 65536
     openbao_agent_root: "{{ openbao_user_home }}/openbao-agent"
     openbao_agent_rendered_root: "{{ openbao_agent_root }}/rendered"
     openbao_agent_enabled: false
+    # Every host talks to the same TLS listener. On the server host that is its
+    # own address; other hosts use the direct LAN address with the CA
+    # certificate (the caddy-public hostname is an option once that ingress is
+    # reachable).
+    openbao_agent_address: "https://10.8.10.237:8200"
     openbao_agent_ca_cert: ""
     openbao_agent_ca_cert_src: ""
     openbao_sshd_ca_enabled: false
     openbao_sshd_reload: false
-    # openbao_sshd_ca_public_key comes from the generated SSH CA.
+    # The CA public key is read from the server host in the first play (it is
+    # published by configure-ssh.yaml), so the staging play does not need a
+    # second owner-supplied value.
+    openbao_sshd_ca_public_key: >-
+      {{ hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('') }}
     openbao_sshd_service: sshd.service
   tasks:
     - name: Install the OpenBao agent

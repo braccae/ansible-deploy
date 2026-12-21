@@ -23,10 +23,11 @@ Read-only checks against the live hosts and the repo:
 
 * OpenBao 2.7.4 runs on `the-freezer` as the dedicated rootless user `vault`
   (Quadlet under `/var/lib/vault/.config/containers/systemd`). It is
-  **uninitialized and sealed**, uses **PostgreSQL storage** on the local pg19
-  (`127.0.0.1:5433`, table `openbao_kv_store` created by OpenBao) and listens
-  on `127.0.0.1:8200` only. The seal is the `static` TPM-backed auto-unseal
-  (`seal_type=static`), now provisioned with the real seal key.
+  **initialized and unsealed** (2026-12-21) with **PostgreSQL storage** on the
+  local pg19 (`127.0.0.1:5433`, table `openbao_kv_store` created by OpenBao).
+  The listener serves **TLS on `10.8.10.237:8200`** (homelab internal CA, see
+  below), and the seal is the `static` TPM-backed auto-unseal
+  (`seal_type=static`).
 * `the-freezer` has a TPM 2.0 (`tpm_crb`): `/dev/tpm0` is `tss:root 0660` and
   `/dev/tpmrm0` (the resource manager) is `root:tss 0660`. The host runs
   systemd 257, whose `systemd-creds` can encrypt to the TPM
@@ -35,9 +36,10 @@ Read-only checks against the live hosts and the repo:
   migrated from the old `2300000` range that collided with `auth` with
   `podman system migrate` (2026-12-21).
 * `sshd` on the hosts in scope is public-key only (`ping` also allows
-  passwords), with no `TrustedUserCAKeys` and no Vault/OpenBao integration.
-  On `the-freezer`, `sshd -T` reports `pubkeyauthentication yes`,
-  `passwordauthentication no`, `trustedusercakeys none`.
+  passwords). Since 2026-12-21 it also trusts the OpenBao SSH user CA
+  (`TrustedUserCAKeys`) on `the-freezer`, `likes-it-cold`, `chuck` and
+  `larry`; existing key auth is still enabled everywhere as the fallback.
+  `ping` has not been rolled out.
 * `the-freezer` also runs the central Postgres (`pgvector/pgvector:pg17`, as
   the rootful `systemd-postgres` container) and the rootful proxy as Podman
   quadlets. It is the only host with central services.
@@ -191,23 +193,35 @@ must not cross the LAN in the clear. The owner approved end-to-end TLS through
      `openbao_backend_tls_ca_src` to `openbao_backend_tls_ca` when the vhost is
      enabled.
 
-### Remaining steps for ingress (owner action)
+### Ingress status (2026-12-21)
 
-The server is still uninitialized, so ingress stays off: whoever reaches the
-init screen first would own the root token.
+Steps 1-4 below were done live on 2026-12-21 except Cloudflare Access, which
+is deliberately not configured yet; step 5 is blocked on the network.
 
-1. Initialize OpenBao and configure Cloudflare Access for the hostname.
-2. Get a certificate for the listener. For the internal-CA option, create a CA
-   and a server certificate for `openbao.mesh.homelabb.cc`
-   (`subjectAltName=DNS:openbao.mesh.homelabb.cc,IP:10.8.10.237`) on the
-   controller, then set `openbao_tls_cert_src`/`openbao_tls_key_src` and
-   `openbao_backend_tls_ca_src` (CA certificate) to those files.
-3. Set `openbao_tls_disable=false`, `openbao_listen_address=10.8.10.237:8200`
-   and `openbao_cluster_listen_address=10.8.10.237:8201` for the OpenBao play.
-4. Set `openbao_ingress_enabled=true` for the caddy-public play
-   (`rootful_services.yaml`), which installs the CA and the vhost.
-5. Verify `https://openbao.mesh.homelabb.cc` from a mesh client and that
-   `http://10.8.10.237:8200` is not reachable.
+1. ~~Initialize OpenBao~~ (done). Cloudflare Access for the hostname is **not**
+   configured yet - the hostname has no public DNS record, so it is not
+   publicly reachable, but do not add one before Access exists.
+2. ~~Get a certificate for the listener~~ (done): homelab internal CA plus a
+   server certificate with
+   `subjectAltName=DNS:openbao.mesh.homelabb.cc,IP:10.8.10.237,IP:127.0.0.1`.
+   Material lives root-only in `/root/openbao-seal-backup/tls/` on the
+   automation host.
+3. ~~Set `openbao_tls_disable=false`,
+   `openbao_listen_address=10.8.10.237:8200`,
+   `openbao_cluster_listen_address=10.8.10.237:8201`~~ (done live). **These
+   live in the-freezer's inventory vars; the play defaults are still
+   loopback/plaintext, so a run without them would move the listener back.**
+4. ~~Set `openbao_ingress_enabled=true` for the caddy-public play~~ (done
+   live on caddy-public: vhost added, CA at `/data/openbao-ca.pem` inside the
+   container, `caddy validate` and reload).
+5. **Blocked**: verify `https://openbao.mesh.homelabb.cc` from a mesh client
+   and that `http://10.8.10.237:8200` is not reachable. The plaintext check
+   passes (`Client sent an HTTP request to an HTTPS server`), but the vhost
+   cannot reach the backend yet: the UniFi gateway filters
+   `caddy-public -> the-freezer:8200` (Caddy logs `dial tcp
+   10.8.10.237:8200: i/o timeout`, and SSH from caddy-public to the-freezer is
+   blocked too), and there is no Technitium record for
+   `openbao.mesh.homelabb.cc`. Both are owner-side network changes.
 
 ## External access: Cloudflare Access + JWT auth
 
@@ -542,13 +556,95 @@ central Postgres VM. It was inspected before removal:
 Nothing in it is useful for this OpenBao deployment, so the whole folder was
 removed. Git history keeps it (`git show 2533376:files/services/vault/...`).
 
-## What this increment contains
+## Initialization and SSH CA (done 2026-12-21)
+
+The server was initialized from the automation host with the TPM static seal
+already provisioned, so `bao operator init` left it **unsealed** and the seal
+key stayed the only unseal material.
+
+* **Initialized**: `initialized=true`, `sealed=false`, `seal_type=static`,
+  `storage_type=postgresql`, 5 recovery shares / threshold 3.
+* **Custody**: the root token and the recovery keys are in a root-only file on
+  the automation host:
+  `/root/openbao-seal-backup/openbao-init.json` (root:root 0400, JSON from
+  `bao operator init -format=json`). The seal key is the sibling
+  `/root/openbao-seal-backup/unseal.key`. **Recovery shares do not unseal a
+  static-seal server** - they are for recovery mode only; the seal key is what
+  unseals. Move both files offline into the owner's password manager/safe and
+  delete them from the automation host.
+
+### SSH user CA
+
+* `ssh-client-signer` is enabled and its CA keypair was generated **inside
+  OpenBao** (the private key never leaves it). The role `homelab-user` is
+  `config/ssh-role-homelab-user.json` (user certs, 30m TTL, 8h max) and the
+  policy `openbao-agent-ssh-ca` lets the agent read only the CA public key.
+* The CA public key is published at
+  `/var/appdata/openbao/config/ssh-user-ca.pub` on the server.
+* `TrustedUserCAKeys` is staged through `tasks/install-sshd-ca.yaml` and was
+  reloaded on `the-freezer`, `likes-it-cold`, `chuck` and `larry`, one host at
+  a time, after `sshd -t` accepted the drop-in. A certificate signed for
+  principal `core` logged in to every host, and key auth still logged in
+  afterwards on every host (the fallback was proven, not assumed).
+* Signing a key:
+  `bao write -field=signed_key ssh-client-signer/sign/homelab-user public_key=... valid_principals=core ttl=30m`
+  (or `scripts/bao-ssh-sign.sh`), then
+  `ssh -i <key> -o CertificateFile=<key>-cert.pub core@<host>`.
+* Rollback: remove `/etc/ssh/sshd_config.d/60-openbao-user-ca.conf` and
+  `systemctl reload sshd`. `authorized_keys` is untouched the whole time.
+* `ping` is not rolled out (optional host); its `sshd` still uses key auth.
+
+### LAN ingress (listener live, path blocked at the gateway)
+
+* The OpenBao listener is TLS on `10.8.10.237:8200` with a server
+  certificate from a **homelab internal CA** (SAN
+  `DNS:openbao.mesh.homelabb.cc, IP:10.8.10.237, IP:127.0.0.1`). The CA
+  certificate is installed on `caddy-public` and trusted by the
+  `openbao.mesh.homelabb.cc` vhost; `caddy-public` keeps the **public ACME
+  issuer** for the browser side (its existing `*.mesh.homelabb.cc` wildcard).
+* Material on the automation host: `/root/openbao-seal-backup/tls/`
+  (`openbao-ca.key`, `openbao-ca.crt`, `openbao-server.key`,
+  `openbao-server.crt`; root-only). The CA private key belongs offline with
+  the owner like the seal key.
+* **Why not a public certificate for the LAN hop**: the only public
+  certificate on `caddy-public` is the shared `*.mesh.homelabb.cc` wildcard,
+  whose private key would then live on `the-freezer` too (any mesh service
+  could be impersonated), and Caddy connects to the backend by IP, which a
+  public CA cannot put in a certificate. A dedicated public cert needs the
+  Cloudflare token on `the-freezer` (or a renewal/deploy pipeline), which is an
+  owner decision.
+* **Blocked by the network, not OpenBao**: from `caddy-public`,
+  `10.8.10.237:8200` is filtered (TCP timeouts; SSH to the-freezer is blocked
+  from there too, while the already-proxied backend ports 8000/8096/30000 are
+  reachable), so the UniFi gateway needs an allow rule for
+  `caddy-public -> the-freezer:8200`. `openbao.mesh.homelabb.cc` also has **no
+  Technitium record** yet (it must point at `caddy-public`, 10.8.255.10). Both
+  are owner-side network changes; the TLS listener itself answers correctly
+  from `ping`/`likes-it-cold`/`larry` with the CA.
+
+### Per-host agent (rootless)
+
+* Live on `the-freezer`, `likes-it-cold` and `larry`: one AppRole role per
+  host (`openbao-agent-<host>`, policy `openbao-agent-ssh-ca`), credentials in
+  `/var/lib/vault/openbao-agent/{role-id,secret-id}` (vault 0600), the agent
+  rendering `ssh-user-ca.pub` into `/var/lib/vault/openbao-agent/rendered/`.
+* `the-freezer` uses the loopback listener; the other hosts use
+  `https://10.8.10.237:8200` with the CA at `/var/lib/vault/openbao-agent/ca.pem`.
+* **`chuck` is blocked**: the-freezer's Cloudflare WARP nftables table drops
+  traffic from `10.16.0.174` (`ip saddr 10.16.0.174 drop` in
+  `table inet cloudflare-warp`), so the agent cannot reach the server yet.
+
+
+## What the merged OpenBao rollout (PR #2) contained
+
+Historical record of the increment that preceded the initialization above:
 
 * **Storage cut over to PostgreSQL** on the local pg19: `openbao` role and
   database, connection URL in the `vault` user's `openbao_pg_connection`
   Podman secret, Raft stanza and Raft-only volumes removed. Verified on
-  the-freezer: `initialized=false`, `sealed=true`, `storage_type=postgresql`,
-  `seal_type=static`; `openbao_kv_store` exists in the database.
+  the-freezer before initialization: `initialized=false`, `sealed=true`,
+  `storage_type=postgresql`, `seal_type=static`; `openbao_kv_store` exists in
+  the database.
 * **Real seal key**: generated, TPM-sealed, verified against the source and
   shredded on the host. The offline copy is root-only on the automation host
   (see "Provisioning and rotation").
@@ -556,39 +652,50 @@ removed. Git history keeps it (`git show 2533376:files/services/vault/...`).
   storage was migrated with `podman system migrate`.
 * **TLS wiring**: the caddy-public vhost is switchable
   (`openbao_ingress_enabled`), the backend CA can be installed from the
-  controller, and the listener address is a variable. It stays off until
-  initialization (see "Remaining steps for ingress").
+  controller, and the listener address is a variable.
 * External access: JWT policy/role templates and a gated configuration task.
 * sshd: `install-sshd-ca.yaml` stages `TrustedUserCAKeys` with validation.
 * Agent: rootless under `vault` on every baseline host.
 
-Live state after this increment: the server runs rootless as `vault` on
-`the-freezer`, **uninitialized and sealed**, listening on loopback only, with
-PostgreSQL storage and the real TPM-backed static seal. No ingress, no sshd
-change, no agent, no root token.
+Live state after that increment (now superseded by "Initialization and SSH CA
+(done 2026-12-21)"): the server ran rootless as `vault` on `the-freezer`,
+uninitialized and sealed, listening on loopback only, with PostgreSQL storage
+and the real TPM-backed static seal.
 
 ## Owner decisions
 
 Resolved: TLS ingress at `openbao.mesh.homelabb.cc` (end-to-end, 2026-12-20),
 sshd signed certificates, rootless agent on every host, Postgres storage (cut
 over 2026-12-21), real seal key provisioned (2026-12-21), subuid range fixed
+(2026-12-21), server initialized (2026-12-21), SSH CA live on the fleet
 (2026-12-21).
 
 Still open:
 
-1. **Seal key custody** - move the offline copy from
-   `/root/openbao-seal-backup/unseal.key` on the automation host into the
-   owner's password manager/safe, and decide whether to bind it to TPM PCRs
+1. **Key custody** - move the offline copies from the automation host into the
+   owner's password manager/safe, then delete them here:
+   `/root/openbao-seal-backup/unseal.key` (seal key),
+   `/root/openbao-seal-backup/openbao-init.json` (root token + recovery
+   keys), `/root/openbao-seal-backup/tls/` (internal CA key and listener
+   cert/key). Also decide whether to bind the seal key to TPM PCRs
    (recommended: no PCR binding until Secure Boot and measured boot are in
    place).
-2. **TLS certificate** for the LAN hop - public Let's Encrypt certificate on
-   OpenBao (needs the Cloudflare token there) or an internal CA; then enable
-   ingress (see "Remaining steps for ingress").
+2. **LAN ingress reachability** - the listener, Caddy vhost and CA are in
+   place, but the UniFi gateway must allow `caddy-public -> the-freezer:8200`
+   and `openbao.mesh.homelabb.cc` needs a Technitium A record pointing at
+   `caddy-public` (10.8.255.10). Then verify
+   `https://openbao.mesh.homelabb.cc` and that plaintext `10.8.10.237:8200`
+   is refused. A public listener certificate (instead of the internal CA)
+   would need the Cloudflare token on `the-freezer` or a renewal/deploy
+   pipeline - an owner choice.
 3. **Root token** - confirm the owner keeps it and revokes it after setup, or
    designates another custodian.
 4. **External access details** - Cloudflare team domain, Access application
    AUD tag, service token `common_name`s, and which client gets which policy
    paths; plus how the `Cf-Access-Jwt-Assertion` header is handed to OpenBao.
+   Not configured yet (deliberately).
 5. **Backups** - give pg19 a dump (borgmatic stanza above), enable
    `openbao_backup_enabled` for Raft only if the backend changes, and include
    the TPM-sealed credential (never the plaintext key) in host backups.
+6. **chuck** - the-freezer's WARP nftables table drops `10.16.0.174`, so the
+   agent and any direct client on chuck cannot reach the server.

@@ -10,8 +10,8 @@
 ui           = true
 cluster_name = "{{ openbao_cluster_name | default('homelab-openbao') }}"
 
-api_addr     = "{{ openbao_api_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://127.0.0.1:8200') }}"
-cluster_addr = "{{ openbao_cluster_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://127.0.0.1:8201') }}"
+api_addr     = "{{ openbao_api_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://' ~ (openbao_listen_address | default('127.0.0.1:8200'))) }}"
+cluster_addr = "{{ openbao_cluster_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://' ~ (openbao_cluster_listen_address | default('127.0.0.1:8201'))) }}"
 
 {% if (openbao_storage_backend | default('raft')) == 'postgresql' %}
 # PostgreSQL storage (OpenBao 2.7 is production-ready on it and supports HA

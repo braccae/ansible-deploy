@@ -195,6 +195,19 @@
   no_log: true
   when: not (openbao_tls_disable | default(true) | bool)
 
+# The CA certificate (not a secret) is only needed when clients, including
+# the in-container CLI, must verify a private CA.
+- name: Install the OpenBao listener CA certificate
+  ansible.builtin.copy:
+    src: "{{ openbao_tls_ca_src }}"
+    dest: "{{ openbao_tls_ca_file | default(openbao_server_root ~ '/config/tls/ca.crt') }}"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_ca_src | default('') | length > 0
+
 - name: Install the TPM unseal helper
   ansible.builtin.include_tasks: files/services/openbao/tasks/install-tpm-unseal.yaml
   when: openbao_seal_enabled | default(false) | bool

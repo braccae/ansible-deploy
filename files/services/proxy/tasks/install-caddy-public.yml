@@ -59,20 +59,22 @@
     mode: '0644'
 
 # The OpenBao backend hop uses a private CA (the ACME private key stays on
-# this proxy). Provide the CA certificate from the controller when the
-# openbao.mesh.homelabb.cc vhost is enabled.
+# this proxy). openbao_backend_tls_ca is the path *inside* the Caddy container
+# (referenced by the Caddyfile), openbao_backend_tls_ca_host is where the
+# certificate is written on the host, under the data directory that the
+# quadlet already mounts. Provide the CA certificate from the controller when
+# the openbao.mesh.homelabb.cc vhost is enabled.
 - name: Install the OpenBao backend CA certificate
   become: true
   ansible.builtin.copy:
     src: "{{ openbao_backend_tls_ca_src }}"
-    dest: "{{ openbao_backend_tls_ca }}"
+    dest: "{{ openbao_backend_tls_ca_host | default((caddy_public_root | default('/var/home/core/caddy')) ~ '/data/openbao-ca.pem') }}"
     owner: root
     group: "{{ caddy_public_user | default('core') }}"
     mode: '0644'
   when:
     - openbao_ingress_enabled | default(false) | bool
     - openbao_backend_tls_ca_src | default('') | length > 0
-    - openbao_backend_tls_ca | default('') | length > 0
 
 - name: Template Caddy Public env
   become: true
