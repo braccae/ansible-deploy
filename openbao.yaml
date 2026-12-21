@@ -4,14 +4,30 @@
 #
 # Safe defaults:
 #   openbao_server_enabled  deploy/start the (sealed, uninitialized) server
+#   openbao_seal_enabled    wire the TPM static seal (needs a provisioned key)
 #   openbao_agent_enabled   deploy the per-host agent (needs AppRole creds)
 #   openbao_ssh_configure   configure the SSH secrets engine (needs a token)
+#
+# The seal key is never a playbook variable value: point
+# openbao_seal_provision_key_file at a root-only file on the target host.
 - name: OpenBao server (the-freezer)
   hosts: the-freezer
   become: true
   vars:
     openbao_server_root: /var/appdata/openbao
     openbao_server_enabled: true
+    openbao_user: vault
+    openbao_user_home: /var/lib/vault
+    openbao_subid_start: 2300000
+    openbao_subid_count: 65536
+    openbao_seal_enabled: true
+    openbao_seal_key_id: tpm-1
+    openbao_seal_secret_name: openbao_unseal
+    openbao_seal_key_path: /run/secrets/openbao_unseal
+    openbao_seal_credential_path: /etc/openbao/unseal.cred
+    openbao_seal_provision_key_file: ""
+    openbao_tpm2_device: /dev/tpmrm0
+    openbao_script_dir: /etc/openbao/scripts
     openbao_ssh_configure: false
   tasks:
     - name: Install the OpenBao server

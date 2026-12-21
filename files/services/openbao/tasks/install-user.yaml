@@ -1,0 +1,65 @@
+---
+# Creates the dedicated rootless user that owns and runs the OpenBao server.
+#
+# The user is named "vault" after the original project. Rootless Podman needs
+# subordinate UID/GID ranges, and lingering makes the user's systemd manager
+# (and therefore the OpenBao quadlet) start at boot without a login.
+- name: Ensure the OpenBao service group exists
+  ansible.builtin.group:
+    name: "{{ openbao_user | default('vault') }}"
+    state: present
+
+- name: Ensure the OpenBao service user exists
+  ansible.builtin.user:
+    name: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    comment: OpenBao secrets server
+    home: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    create_home: true
+    shell: /bin/bash
+    state: present
+
+- name: Allocate subordinate UID and GID ranges for rootless Podman
+  ansible.builtin.lineinfile:
+    path: "/etc/sub{{ item }}"
+    regexp: "^{{ openbao_user | default('vault') }}:"
+    line: >-
+      {{ openbao_user | default('vault') }}:{{
+      openbao_subid_start | default(2300000) }}:{{
+      openbao_subid_count | default(65536) }}
+    create: true
+    mode: "0644"
+  loop:
+    - uid
+    - gid
+  loop_control:
+    label: "sub{{ item }}"
+
+- name: Look up the OpenBao user account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_passwd
+
+- name: Remember the OpenBao user IDs
+  ansible.builtin.set_fact:
+    openbao_uid: >-
+      {{ openbao_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+    openbao_gid: >-
+      {{ openbao_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][2] }}
+
+- name: Check lingering for the OpenBao user
+  ansible.builtin.stat:
+    path: "/var/lib/systemd/linger/{{ openbao_user | default('vault') }}"
+  register: openbao_linger
+
+- name: Enable lingering so the OpenBao user manager runs at boot
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ openbao_user | default('vault') }}"]
+  changed_when: true
+  when: not openbao_linger.stat.exists
+
+- name: Start the OpenBao user manager
+  ansible.builtin.systemd_service:
+    name: "user@{{ openbao_uid }}.service"
+    state: started

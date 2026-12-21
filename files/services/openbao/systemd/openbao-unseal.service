@@ -1,0 +1,20 @@
+[Unit]
+Description=Materialize the OpenBao unseal key from the TPM
+# The user manager (which runs the OpenBao quadlet) must not start before the
+# key exists in /run.
+Before=user@{{ openbao_uid }}.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=openbao-unseal
+# The key file itself is 0400; the directory only needs to be traversable by
+# the OpenBao service user.
+RuntimeDirectoryMode=0755
+LoadCredentialEncrypted=openbao-unseal:{{ openbao_seal_credential_path }}
+ExecStartPre=/usr/bin/chgrp {{ openbao_user | default('vault') }} /run/openbao-unseal
+ExecStart={{ openbao_script_dir | default('/etc/openbao/scripts') }}/openbao-tpm-unseal.sh
+
+[Install]
+WantedBy=multi-user.target

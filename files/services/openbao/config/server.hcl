@@ -15,6 +15,16 @@ storage "raft" {
   node_id = "{{ openbao_node_id | default(inventory_hostname) }}"
 }
 
+{% if openbao_seal_enabled | default(false) | bool %}
+# Auto-unseal with a 32-byte static key. The key file is a Podman secret
+# created at service start from the TPM-sealed credential on the host; it is
+# never stored in this repo or on disk in plaintext. See README.md.
+seal "static" {
+  current_key_id = "{{ openbao_seal_key_id | default('tpm-1') }}"
+  current_key    = "file://{{ openbao_seal_key_path | default('/run/secrets/openbao_unseal') }}"
+}
+{% endif %}
+
 listener "tcp" {
   address         = "{{ openbao_listen_address | default('127.0.0.1:8200') }}"
   cluster_address = "{{ openbao_cluster_listen_address | default('127.0.0.1:8201') }}"
