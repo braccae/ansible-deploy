@@ -521,9 +521,9 @@ The owner decided: the agent runs on every host, rootless.
 * AppRole roles and secret IDs do not exist until the server is initialized
   and unsealed, so the agent is gated off by default
   (`openbao_agent_enabled: false`).
-* The play targets the `init` group - the fleet baseline. Add `ping` to that
-  group (or a separate play) when it should get an agent too. The central-db
-  host stays out of scope.
+* The agent play targets the `openbao_agent` group: the `init` baseline plus
+  `ping` (a package-managed host that is not in the baseline and only gets the
+  agent). The central-db host stays out of scope.
 
 ## Hosts in scope
 
@@ -534,7 +534,7 @@ The owner decided: the agent runs on every host, rootless.
 | chuck | agent | bootc, aarch64 (OCI) |
 | larry | agent | bootc |
 | the-red-raktuber | agent later | not reachable over SSH today |
-| ping | optional agent | non-bootc, runs DNS/UniFi |
+| ping | agent | non-bootc, runs DNS/UniFi |
 | caddy-public | ingress only | public TLS for `openbao.mesh.homelabb.cc` |
 | central-db / Postgres VM | **out of scope** | must not be touched |
 
@@ -624,15 +624,35 @@ key stayed the only unseal material.
 
 ### Per-host agent (rootless)
 
-* Live on `the-freezer`, `likes-it-cold` and `larry`: one AppRole role per
-  host (`openbao-agent-<host>`, policy `openbao-agent-ssh-ca`), credentials in
+* Live on `the-freezer`, `likes-it-cold`, `larry`, `chuck` and `ping`: one
+  AppRole role per host (`openbao-agent-<host>`, policy
+  `openbao-agent-ssh-ca`; `the-freezer` uses `openbao-agent`), credentials in
   `/var/lib/vault/openbao-agent/{role-id,secret-id}` (vault 0600), the agent
   rendering `ssh-user-ca.pub` into `/var/lib/vault/openbao-agent/rendered/`.
-* `the-freezer` uses the loopback listener; the other hosts use
-  `https://10.8.10.237:8200` with the CA at `/var/lib/vault/openbao-agent/ca.pem`.
-* **`chuck` is blocked**: the-freezer's Cloudflare WARP nftables table drops
-  traffic from `10.16.0.174` (`ip saddr 10.16.0.174 drop` in
-  `table inet cloudflare-warp`), so the agent cannot reach the server yet.
+* Every host uses `https://10.8.10.237:8200` with the homelab CA at
+  `/var/lib/vault/openbao-agent/ca.pem`.
+* `ping` is not a bootc host and gets no baseline; it is only a member of the
+  `openbao_agent` group. Its sshd CA rollout is still optional and untouched.
+
+### WARP reachability for remote peers (2026-12-21)
+
+`chuck` (10.16.0.174, OCI) reaches `the-freezer` over the LAN, but
+`the-freezer`'s Cloudflare WARP policy routes that peer address through
+`CloudflareWARP`, and its `table inet cloudflare-warp` input/output chains drop
+the peer address. The narrow exception is owned by
+`warp-openbao-reachability.service` (installed from
+`tasks/install-warp-reachability.yaml` with
+`openbao_warp_reachability_enabled=true`), a oneshot ordered after and
+`PartOf=warp-svc.service` so it re-applies whenever WARP restarts:
+
+* input: `ip saddr 10.16.0.174 tcp dport 8200 accept`
+* output: `ip daddr 10.16.0.174 tcp sport 8200 accept`
+* route: `10.16.0.174/32 via 10.8.10.1 dev enp6s0` in WARP's policy table
+
+The route is needed too: strict `rp_filter` drops chuck's inbound packets
+because WARP's table points the reverse path at `CloudflareWARP`, and a reply
+sent into the tunnel is reset by the peer. Nothing else in the WARP table or
+the routing rules is touched, and `rp_filter` stays strict.
 
 
 ## What the merged OpenBao rollout (PR #2) contained
@@ -668,6 +688,7 @@ Resolved: TLS ingress at `openbao.mesh.homelabb.cc` (end-to-end, 2026-12-20),
 sshd signed certificates, rootless agent on every host, Postgres storage (cut
 over 2026-12-21), real seal key provisioned (2026-12-21), subuid range fixed
 (2026-12-21), server initialized (2026-12-21), SSH CA live on the fleet
+(2026-12-21), chuck WARP reachability and the agent on chuck and ping
 (2026-12-21).
 
 Still open:
@@ -697,5 +718,3 @@ Still open:
 5. **Backups** - give pg19 a dump (borgmatic stanza above), enable
    `openbao_backup_enabled` for Raft only if the backend changes, and include
    the TPM-sealed credential (never the plaintext key) in host backups.
-6. **chuck** - the-freezer's WARP nftables table drops `10.16.0.174`, so the
-   agent and any direct client on chuck cannot reach the server.

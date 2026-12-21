@@ -76,10 +76,21 @@
     openbao_cf_access_ci_common_name: ""
     openbao_external_token_ttl: 15m
     openbao_external_token_max_ttl: 1h
+    # Cloudflare WARP owns an nftables table that drops traffic between WARP
+    # peers. A peer host (chuck, 10.16.0.174) reaches this TLS listener over
+    # the LAN, so keep a port-only exception plus a symmetric reply route
+    # after WARP starts. See tasks/install-warp-reachability.yaml.
+    openbao_warp_reachability_enabled: false
+    openbao_warp_peer: 10.16.0.174
+    openbao_warp_port: 8200
   tasks:
     - name: Install the OpenBao server
       when: openbao_server_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-server.yaml
+
+    - name: Keep the WARP reachability exception for the OpenBao TLS port
+      when: openbao_warp_reachability_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-warp-reachability.yaml
 
     - name: Configure the SSH secrets engine
       when: openbao_ssh_configure | bool
@@ -104,7 +115,8 @@
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-external-access.yaml
 
 - name: OpenBao agent (fleet)
-  hosts: init
+  # openbao_agent is init plus ping: ping gets no baseline, only the agent.
+  hosts: openbao_agent
   become: true
   gather_facts: false
   vars:
