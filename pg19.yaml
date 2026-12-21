@@ -1,0 +1,17 @@
+---
+# PostgreSQL 19 per-host instances on the AlmaLinux bootc hosts.
+#
+# Canary (one host):
+#   ansible-playbook pg19.yaml --limit the-freezer
+# Rollout (all bootc hosts):
+#   ansible-playbook pg19.yaml
+#
+# First initialization needs pg19_superuser_password in vaulted host/group
+# vars (inventory/ is gitignored). The hardened image is
+# ghcr.io/braccae/postgresql:hard; make sure it is published or present on the
+# host before running.
+- name: PostgreSQL 19 on the Alma bootc hosts
+  hosts: bootc
+  become: true
+  roles:
+    - role: pg19

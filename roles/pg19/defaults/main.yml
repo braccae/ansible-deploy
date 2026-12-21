@@ -1,0 +1,87 @@
+---
+# Rootless service user that owns the PostgreSQL 19 container.
+# The fleet already has `db` (uid/gid 2500) for database services; the role
+# creates it with these ids when it is missing. Keep them in sync with
+# files/services/centraldb (User=2500:2500) and inventory service_users.
+pg19_user: db
+pg19_group: db
+pg19_uid: 2500
+pg19_gid: 2500
+
+# Subordinate id range for rootless Podman. The fleet convention is
+# uid * 1000 (see tasks/init/users.yaml), i.e. db:2500000:65536.
+pg19_subid_start: "{{ pg19_uid | int * 1000 }}"
+pg19_subid_count: 65536
+
+pg19_home: "/var/home/{{ pg19_user }}"
+
+# Hardened PostgreSQL 19 runtime image from braccae/databases.
+# `hard`/`latest` are the documented tags of the hardened variant; check that
+# the tag is actually published before enabling auto-update.
+pg19_image: ghcr.io/braccae/postgresql:hard
+pg19_container_name: pg19
+# The hardened image has no published tag yet in some environments; leave
+# this off until ghcr.io/braccae/postgresql:hard resolves.
+pg19_auto_update: false
+
+# Host paths. The data directory is persistent; the socket directory is a
+# tmpfs path shared between the container and the host.
+pg19_data_dir: "{{ pg19_home }}/appdata/pg19/data"
+pg19_conf_dir: "{{ pg19_home }}/appdata/pg19/conf"
+pg19_socket_dir: /run/pg19
+
+# PostgreSQL listens on pg19_pg_port over the bind-mounted Unix socket.
+# The systemd socket proxy owns the host TCP listener; the container itself
+# publishes no port.
+pg19_pg_port: 5432
+# Addresses bound by the TCP ingress socket: loopback plus every host address
+# that belongs to a lab network below. Never 0.0.0.0 - the listener must not
+# be reachable from the docker/podman bridges, libvirt, or a public
+# interface. FreeBind in the socket unit covers addresses that appear later
+# (e.g. the mesh interface after boot). Override explicitly if a host's
+# addressing differs.
+pg19_tcp_address_prefixes:
+  - '10.8.10.'
+  - '10.64.'
+pg19_tcp_addresses: >-
+  {{
+    (ansible_all_ipv4_addresses | default([])
+     | select('match', '^(' ~ (pg19_tcp_address_prefixes | map('regex_escape') | join('|')) ~ ')')
+     | list)
+    + ['127.0.0.1']
+  }}
+# 5433 because the central-db pod already owns host port 5432 on the-freezer
+# and chuck, and the central instance stays up.
+pg19_tcp_port: 5433
+
+# The lab networks allowed in pg_hba.conf and in the firewalld rich rules
+# (when firewalld runs): the LAN (10.8.10.0/24) and the WARP mesh
+# (10.64.0.0/24). Keep in sync with pg19_tcp_address_prefixes. Never add
+# 0.0.0.0/0: the TCP proxy terminates the connection, so PostgreSQL cannot
+# see the real client address itself.
+pg19_lab_networks:
+  - 10.8.10.0/24
+  - 10.64.0.0/24
+
+# Open the TCP port in firewalld for the lab networks only, when firewalld is
+# running (the bootc hosts differ: the-freezer does not run it).
+pg19_configure_firewalld: true
+
+pg19_socket_proxyd: /usr/lib/systemd/systemd-socket-proxyd
+
+# Superuser password, used only when the cluster is initialized for the first
+# time. Put it in vaulted host/group vars - never in git. Every connection
+# (Unix socket and proxied TCP) authenticates with scram-sha-256, so a fresh
+# cluster requires it.
+pg19_superuser_password: ""
+
+# Extra server settings, rendered as PG_CONF_<UPPER-KEY> environment values
+# understood by the hardened image's entrypoint. Example:
+#   pg19_settings:
+#     shared_buffers: 512MB
+#     max_connections: 200
+pg19_settings: {}
+
+# Run the post-deploy checks (socket file, TCP listener, psql over the Unix
+# socket and through the TCP proxy).
+pg19_verify: true

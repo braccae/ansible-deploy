@@ -1,0 +1,246 @@
+---
+# Rootless PostgreSQL 19 on an AlmaLinux bootc host, owned by the `db` user.
+#
+# Ingress is not published through pasta: pg19-tcp.socket listens in the host
+# network namespace and systemd-socket-proxyd forwards each connection to the
+# PostgreSQL Unix socket, which is bind-mounted from the host. The container
+# only uses pasta for egress.
+
+- name: Look up the rootless service user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ pg19_user }}"
+    fail_key: false
+  register: pg19_getent
+
+- name: Create the rootless service group
+  when: pg19_getent.ansible_facts.getent_passwd[pg19_user] is none
+  ansible.builtin.group:
+    name: "{{ pg19_group }}"
+    gid: "{{ pg19_gid }}"
+    state: present
+
+- name: Create the rootless service user
+  when: pg19_getent.ansible_facts.getent_passwd[pg19_user] is none
+  ansible.builtin.user:
+    name: "{{ pg19_user }}"
+    uid: "{{ pg19_uid }}"
+    group: "{{ pg19_group }}"
+    home: "/home/{{ pg19_user }}"
+    shell: /bin/bash
+    state: present
+
+- name: Check that the existing service user matches the role ids
+  when: pg19_getent.ansible_facts.getent_passwd[pg19_user] is not none
+  ansible.builtin.assert:
+    that:
+      - pg19_getent.ansible_facts.getent_passwd[pg19_user][1] == pg19_uid | string
+      - pg19_getent.ansible_facts.getent_passwd[pg19_user][2] == pg19_gid | string
+    fail_msg: >-
+      {{ pg19_user }} exists as uid/gid
+      {{ pg19_getent.ansible_facts.getent_passwd[pg19_user][1] }}:{{
+      pg19_getent.ansible_facts.getent_passwd[pg19_user][2] }}, but the role is
+      configured for {{ pg19_uid }}:{{ pg19_gid }}. Override pg19_uid/pg19_gid
+      (and pg19_subid_start) for this host instead of changing the user.
+
+- name: Ensure the service user's subordinate uid range
+  ansible.builtin.lineinfile:
+    path: /etc/subuid
+    line: "{{ pg19_user }}:{{ pg19_subid_start }}:{{ pg19_subid_count }}"
+    create: true
+    state: present
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Ensure the service user's subordinate gid range
+  ansible.builtin.lineinfile:
+    path: /etc/subgid
+    line: "{{ pg19_user }}:{{ pg19_subid_start }}:{{ pg19_subid_count }}"
+    create: true
+    state: present
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable lingering for the service user
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/loginctl
+      - enable-linger
+      - "{{ pg19_user }}"
+    creates: "/var/lib/systemd/linger/{{ pg19_user }}"
+
+- name: Ensure the service user's systemd manager is running
+  ansible.builtin.systemd_service:
+    name: "user@{{ pg19_uid }}.service"
+    state: started
+
+- name: Ensure the service user's directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ pg19_home }}/.config", mode: '0755' }
+    - { path: "{{ pg19_home }}/.config/containers", mode: '0755' }
+    - { path: "{{ pg19_home }}/.config/containers/systemd", mode: '0755' }
+    - { path: "{{ pg19_home }}/.config/systemd", mode: '0755' }
+    - { path: "{{ pg19_home }}/.config/systemd/user", mode: '0755' }
+    - { path: "{{ pg19_home }}/appdata", mode: '0750' }
+    - { path: "{{ pg19_home }}/appdata/pg19", mode: '0750' }
+    - { path: "{{ pg19_data_dir }}", mode: '0700' }
+    - { path: "{{ pg19_conf_dir }}", mode: '0700' }
+
+# /run is a tmpfs: recreate the socket directory on every boot. 0750 db:db
+# keeps the superuser socket private to the db user (and its group); add client
+# users to the db group to let them connect over the Unix socket.
+- name: Persist the PostgreSQL socket directory across reboots
+  ansible.builtin.copy:
+    content: "d {{ pg19_socket_dir }} 0750 {{ pg19_user }} {{ pg19_group }} -\n"
+    dest: /etc/tmpfiles.d/pg19.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Ensure the PostgreSQL socket directory exists now
+  ansible.builtin.file:
+    path: "{{ pg19_socket_dir }}"
+    state: directory
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: '0750'
+
+- name: Check whether the cluster is initialized
+  ansible.builtin.stat:
+    path: "{{ pg19_data_dir }}/PG_VERSION"
+  register: pg19_pg_version
+
+- name: Require a superuser password before initializing the cluster
+  when: not pg19_pg_version.stat.exists
+  ansible.builtin.assert:
+    that:
+      - pg19_superuser_password | length > 0
+    fail_msg: >-
+      pg19_superuser_password is empty. Every connection (Unix socket and the
+      TCP proxy) authenticates with scram-sha-256, so the first start needs the
+      superuser password. Set it in vaulted host/group vars.
+
+- name: Install pg_hba.conf
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: "{{ pg19_conf_dir }}/pg_hba.conf"
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: '0600'
+  notify: Restart pg19
+
+- name: Create the superuser password secret
+  when: pg19_superuser_password | length > 0
+  become: true
+  become_user: "{{ pg19_user }}"
+  containers.podman.podman_secret:
+    name: pg19_superuser_password
+    data: "{{ pg19_superuser_password }}"
+    state: present
+    skip_existing: true
+  no_log: true
+
+- name: Install the PostgreSQL 19 Quadlet
+  ansible.builtin.template:
+    src: pg19.container.j2
+    dest: "{{ pg19_home }}/.config/containers/systemd/pg19.container"
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: '0644'
+  notify: Restart pg19
+
+- name: Require at least one lab address for the TCP listener
+  ansible.builtin.assert:
+    that:
+      - pg19_tcp_addresses | length > 1
+    fail_msg: >-
+      None of {{ pg19_lab_networks | join(', ') }} is an address of this host,
+      so the TCP listener would only bind loopback. Set pg19_tcp_addresses
+      explicitly for this host.
+
+- name: Install the TCP ingress socket unit
+  ansible.builtin.template:
+    src: pg19-tcp.socket.j2
+    dest: "{{ pg19_home }}/.config/systemd/user/pg19-tcp.socket"
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: '0644'
+  notify:
+    - Reload systemd user units
+    - Stop pg19 TCP proxy
+    - Restart pg19 TCP socket
+
+- name: Install the TCP to Unix socket proxy service
+  ansible.builtin.template:
+    src: pg19-tcp-proxy.service.j2
+    dest: "{{ pg19_home }}/.config/systemd/user/pg19-tcp-proxy.service"
+    owner: "{{ pg19_user }}"
+    group: "{{ pg19_group }}"
+    mode: '0644'
+  notify: Reload systemd user units
+
+- name: Reload the service user's systemd manager
+  become: true
+  become_user: "{{ pg19_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+
+- name: Enable and start the TCP ingress socket
+  become: true
+  become_user: "{{ pg19_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    name: pg19-tcp.socket
+    enabled: true
+    state: started
+
+- name: Check whether firewalld is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - firewalld
+  register: pg19_firewalld
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allow PostgreSQL TCP ingress from the lab networks in firewalld
+  when:
+    - pg19_configure_firewalld | bool
+    - pg19_firewalld.stdout == 'active'
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ 'ipv6' if ':' in item else 'ipv4' }}"
+      source address="{{ item }}"
+      port port="{{ pg19_tcp_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ pg19_lab_networks }}"
+
+- name: Start PostgreSQL 19
+  become: true
+  become_user: "{{ pg19_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    name: pg19.service
+    state: started
+
+# Apply the restarts from the changed pg_hba.conf/socket units before the
+# checks below run against the new listener and auth configuration.
+- name: Apply pending unit changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the deployment
+  when: pg19_verify | bool
+  ansible.builtin.include_tasks: verify.yml

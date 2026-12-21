@@ -1,0 +1,18 @@
+# Managed by Ansible (ansible-deploy role pg19) - do not edit.
+#
+# Every connection authenticates with scram-sha-256 on purpose: peer auth is
+# not used. The TCP proxy runs as the {{ pg19_user }} user, which inside the
+# container is the postgres user, so a peer rule would let anyone who can
+# reach the TCP port in as superuser without a password.
+#
+# The proxy connects over the Unix socket, so proxied TCP clients arrive as
+# *local* connections and are covered by the first rule. The real network
+# restriction for them is the address list bound by pg19-tcp.socket (see
+# pg19_tcp_addresses) and the firewalld rules. The host rules below only
+# matter for direct TCP connections and are restricted to the lab subnets.
+local   all             all                                     scram-sha-256
+host    all             all             127.0.0.1/32            scram-sha-256
+host    all             all             ::1/128                 scram-sha-256
+{% for network in pg19_lab_networks %}
+host    all             all             {{ network }}           scram-sha-256
+{% endfor %}

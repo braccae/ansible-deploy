@@ -1,0 +1,52 @@
+# Managed by Ansible (ansible-deploy role pg19) - do not edit.
+# Rootless Quadlet for the hardened PostgreSQL 19 image, owned by {{ pg19_user }}.
+[Unit]
+Description=PostgreSQL 19 hardened container (rootless)
+Documentation=https://github.com/braccae/ansible-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName={{ pg19_container_name }}
+Image={{ pg19_image }}
+{% if pg19_auto_update | bool %}
+AutoUpdate=registry
+{% endif %}
+# Egress only. Ingress TCP is owned by pg19-tcp.socket in the host network
+# namespace and forwarded to the Unix socket below, so there is deliberately
+# no PublishPort here.
+Network=pasta
+# The image runs as postgres (999). keep-id maps that uid/gid to the host
+# service user, so the bind-mounted data and socket directories stay owned by
+# {{ pg19_user }} on the host.
+UserNS=keep-id:uid=999,gid=999
+Volume={{ pg19_data_dir }}:/var/lib/postgresql/data:Z
+Volume={{ pg19_socket_dir }}:/run/postgresql:z
+Volume={{ pg19_conf_dir }}:/etc/pg19:Z,ro
+Environment=PG_CONF_HBA_FILE=/etc/pg19/pg_hba.conf
+Environment=PG_CONF_LISTEN_ADDRESSES=127.0.0.1
+Environment=PG_CONF_PORT={{ pg19_pg_port }}
+{% for key, value in pg19_settings.items() %}
+Environment=PG_CONF_{{ key | upper }}={{ value }}
+{% endfor %}
+{% if pg19_superuser_password | length > 0 %}
+Secret=pg19_superuser_password,type=env,target=PG_PASSWORD
+{% endif %}
+Tmpfs=/tmp
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# PostgreSQL uses dynamic shared memory for parallel workers.
+ShmSize=256m
+HealthCmd=/usr/lib/postgresql/19/bin/pg_isready -h /run/postgresql -U postgres
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=60s
+
+[Service]
+# First start runs initdb; keep the systemd default (90s) from killing it.
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

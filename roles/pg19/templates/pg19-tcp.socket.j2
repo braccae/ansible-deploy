@@ -1,0 +1,20 @@
+# Managed by Ansible (ansible-deploy role pg19) - do not edit.
+# TCP ingress for PostgreSQL 19. This is a plain systemd user socket, not a
+# Quadlet: the Quadlet generator does not read *.socket files.
+[Unit]
+Description=PostgreSQL 19 TCP ingress socket (systemd socket proxy)
+Documentation=https://github.com/braccae/ansible-deploy
+
+[Socket]
+# Only the host's lab addresses and loopback, never 0.0.0.0: a client can only
+# connect if it can reach one of these interfaces in the first place.
+{% for address in pg19_tcp_addresses %}
+ListenStream={{ address }}:{{ pg19_tcp_port }}
+{% endfor %}
+# The mesh address may not exist yet during early boot.
+FreeBind=true
+# Accept=no (the default) hands every connection to one proxy instance.
+Service=pg19-tcp-proxy.service
+
+[Install]
+WantedBy=sockets.target

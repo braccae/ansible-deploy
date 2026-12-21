@@ -1,0 +1,134 @@
+---
+# Post-deploy checks. They prove the three things that matter:
+#   1. the container is rootless, keeps the db uid mapping and publishes no port
+#   2. the Unix socket in the host directory serves clients
+#   3. the systemd TCP socket proxy forwards to that Unix socket
+
+- name: Wait for the PostgreSQL Unix socket
+  ansible.builtin.wait_for:
+    path: "{{ pg19_socket_dir }}/.s.PGSQL.{{ pg19_pg_port }}"
+    state: present
+    timeout: 300
+
+- name: Check the TCP proxy listener
+  ansible.builtin.command:
+    argv:
+      - ss
+      - -ltnH
+      - "sport = :{{ pg19_tcp_port }}"
+  changed_when: false
+  register: pg19_tcp_listener
+
+- name: Assert that the TCP socket proxy is listening
+  ansible.builtin.assert:
+    that:
+      - pg19_tcp_listener.stdout is search(item | regex_escape ~ ':' ~ pg19_tcp_port)
+    fail_msg: >-
+      Nothing is listening on {{ item }}:{{ pg19_tcp_port }}
+      (found: {{ pg19_tcp_listener.stdout | trim }}). Check
+      `systemctl --user status pg19-tcp.socket` as {{ pg19_user }}.
+  loop: "{{ pg19_tcp_addresses }}"
+
+- name: Inspect the pg19 container
+  become: true
+  become_user: "{{ pg19_user }}"
+  containers.podman.podman_container_info:
+    name: "{{ pg19_container_name }}"
+  register: pg19_inspect
+
+- name: Record the container inspection
+  ansible.builtin.set_fact:
+    pg19_container_info: "{{ pg19_inspect.containers | first }}"
+
+- name: Assert the container is rootless, uses the db mapping and publishes no port
+  ansible.builtin.assert:
+    that:
+      - pg19_container_info.HostConfig.PortBindings | default({}) | length == 0
+      - >-
+        pg19_container_info.HostConfig.Annotations['io.podman.annotations.userns']
+        is search('keep-id')
+      - pg19_container_info.HostConfig.ReadonlyRootfs | bool
+    fail_msg: >-
+      pg19 is not the expected rootless, port-less container:
+      userns={{ pg19_container_info.HostConfig.Annotations['io.podman.annotations.userns']
+      | default('unset') }},
+      ports={{ pg19_container_info.HostConfig.PortBindings | default({}) }},
+      readonly={{ pg19_container_info.HostConfig.ReadonlyRootfs }}.
+
+- name: Verify the Unix socket with a host-side client
+  when: pg19_superuser_password | length > 0
+  become: true
+  become_user: "{{ pg19_user }}"
+  environment:
+    PGPASSWORD: "{{ pg19_superuser_password }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - run
+      - --rm
+      - --network=host
+      - --userns=keep-id:uid=999,gid=999
+      - --volume
+      - "{{ pg19_socket_dir }}:/run/pg19:z"
+      - --env
+      - PGPASSWORD
+      - --entrypoint
+      - /usr/lib/postgresql/19/bin/psql
+      - "{{ pg19_image }}"
+      - -h
+      - /run/pg19
+      - -p
+      - "{{ pg19_pg_port }}"
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -tAc
+      - "select 'unix-socket-ok'"
+    chdir: /tmp
+  changed_when: false
+  register: pg19_unix_check
+
+- name: Assert the Unix socket answered
+  when: pg19_superuser_password | length > 0
+  ansible.builtin.assert:
+    that:
+      - "'unix-socket-ok' in pg19_unix_check.stdout"
+
+- name: Verify TCP through the socket proxy with a host-side client
+  when: pg19_superuser_password | length > 0
+  become: true
+  become_user: "{{ pg19_user }}"
+  environment:
+    PGPASSWORD: "{{ pg19_superuser_password }}"
+  ansible.builtin.command:
+    argv:
+      - podman
+      - run
+      - --rm
+      - --network=host
+      - --userns=keep-id:uid=999,gid=999
+      - --env
+      - PGPASSWORD
+      - --entrypoint
+      - /usr/lib/postgresql/19/bin/psql
+      - "{{ pg19_image }}"
+      - -h
+      - 127.0.0.1
+      - -p
+      - "{{ pg19_tcp_port }}"
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -tAc
+      - "select 'tcp-proxy-ok'"
+    chdir: /tmp
+  changed_when: false
+  register: pg19_tcp_check
+
+- name: Assert the TCP proxy answered
+  when: pg19_superuser_password | length > 0
+  ansible.builtin.assert:
+    that:
+      - "'tcp-proxy-ok' in pg19_tcp_check.stdout"
