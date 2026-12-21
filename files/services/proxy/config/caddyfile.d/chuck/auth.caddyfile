@@ -1,0 +1,14 @@
+https://auth.pants.place {
+	@oidc_double expression {http.request.uri}.contains("//.well-known/openid-configuration")
+	rewrite @oidc_double /application/o/matrix/.well-known/openid-configuration
+
+	log
+	header Content-Security-Policy "frame-ancestors *.pants.place;"
+	header -X-Frame-Options
+
+	# Authentik is reached through its Cloudflare Tunnel; this site is only
+	# used by Continuwuity via AddHost=auth.pants.place:host-gateway.
+	reverse_proxy https://auth.pants.place {
+		header_up Host auth.pants.place
+	}
+}

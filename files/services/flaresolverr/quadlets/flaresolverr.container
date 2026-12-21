@@ -1,0 +1,15 @@
+[Unit]
+Requires=network-online.target
+
+[Container]
+Environment=LOG_LEVEL=info
+Image=ghcr.io/flaresolverr/flaresolverr:latest
+AutoUpdate=registry
+PublishPort=8191:8191
+PodmanArgs=--privileged
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

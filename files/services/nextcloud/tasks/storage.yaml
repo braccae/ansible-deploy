@@ -1,0 +1,151 @@
+---
+# Nextcloud data subvolume preparation.
+# Applied by hand on likes-it-cold already, so every task here must be a no-op
+# there: subvolume exists, fstab line exists, mount is active, ownership and
+# SELinux context are correct, and vm.max_map_count is already 1048576.
+
+- name: Prepare Nextcloud data subvolume
+  become: true
+  vars:
+    nc_btrfs_device: /dev/mapper/cached-data_main
+    nc_subvol: "@ncdata-podman"
+  block:
+    # --- btrfs subvolume @ncdata-podman on the 2 TB volume ---
+    - name: Create temporary mount point for the btrfs top-level
+      ansible.builtin.tempfile:
+        state: directory
+      register: nc_btrfs_tmp
+
+    - name: Mount btrfs top-level (subvolid=5)
+      when: nc_btrfs_tmp.path is defined
+      ansible.builtin.command:
+        argv:
+          - mount
+          - -o
+          - subvolid=5
+          - "{{ nc_btrfs_device }}"
+          - "{{ nc_btrfs_tmp.path }}"
+      changed_when: false
+      register: nc_btrfs_mount
+
+    - name: Create @ncdata-podman subvolume if missing
+      when: nc_btrfs_tmp.path is defined
+      ansible.builtin.command:
+        argv:
+          - btrfs
+          - subvolume
+          - create
+          - "{{ nc_btrfs_tmp.path }}/{{ nc_subvol }}"
+        creates: "{{ nc_btrfs_tmp.path }}/{{ nc_subvol }}"
+
+  always:
+    - name: Unmount btrfs top-level
+      when: nc_btrfs_mount is defined and nc_btrfs_mount.rc | default(1) == 0
+      ansible.builtin.command:
+        argv:
+          - umount
+          - "{{ nc_btrfs_tmp.path }}"
+      changed_when: false
+
+    - name: Remove temporary mount point
+      when: nc_btrfs_tmp.path is defined
+      ansible.builtin.file:
+        path: "{{ nc_btrfs_tmp.path }}"
+        state: absent
+
+- name: Ensure Nextcloud data mount point exists
+  become: true
+  ansible.builtin.file:
+    path: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+    state: directory
+    mode: '0750'
+
+- name: Read UUID of cached-data_main
+  become: true
+  ansible.builtin.command:
+    argv:
+      - blkid
+      - -s
+      - UUID
+      - -o
+      - value
+      - /dev/mapper/cached-data_main
+  register: nc_data_uuid
+  changed_when: false
+
+- name: Ensure Nextcloud data subvolume is in fstab
+  become: true
+  ansible.posix.mount:
+    path: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+    src: "UUID={{ nc_data_uuid.stdout }}"
+    fstype: btrfs
+    opts: defaults,subvol=@ncdata-podman
+    dump: '0'
+    passno: '0'
+    state: present
+
+- name: Check whether Nextcloud data is mounted
+  become: true
+  ansible.builtin.command:
+    argv:
+      - mountpoint
+      - -q
+      - "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+  register: nc_data_mountpoint
+  changed_when: false
+  failed_when: nc_data_mountpoint.rc not in [0, 32]
+
+- name: Mount Nextcloud data when not already mounted
+  become: true
+  when: nc_data_mountpoint.rc | default(0) != 0
+  ansible.builtin.command:
+    argv:
+      - mount
+      - "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+  changed_when: true
+
+- name: Ensure Nextcloud data ownership
+  become: true
+  ansible.builtin.file:
+    path: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+    state: directory
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0750'
+
+- name: Ensure SELinux fcontext for Nextcloud data is container_file_t
+  become: true
+  community.general.sefcontext:
+    target: "/var/srv/nextcloud(/.*)?"
+    setype: container_file_t
+    state: present
+
+- name: Restore SELinux context on Nextcloud data
+  become: true
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -R
+      - /var/srv/nextcloud
+  changed_when: false
+
+- name: Read vm.max_map_count
+  become: true
+  ansible.builtin.command:
+    argv:
+      - sysctl
+      - -n
+      - vm.max_map_count
+  register: nc_max_map_count
+  changed_when: false
+
+- name: Verify vm.max_map_count is at least 262144
+  # The sysctl above is a command and is skipped in check mode.
+  when: nc_max_map_count.stdout | default("") != ""
+  ansible.builtin.assert:
+    that:
+      - nc_max_map_count.stdout | int >= 262144
+    fail_msg: >-
+      vm.max_map_count is {{ nc_max_map_count.stdout }}, Nextcloud needs at
+      least 262144 (the host is expected to already have 1048576).
+    success_msg: "vm.max_map_count={{ nc_max_map_count.stdout }} is sufficient"

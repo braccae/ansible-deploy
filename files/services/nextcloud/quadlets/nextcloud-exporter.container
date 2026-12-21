@@ -1,0 +1,28 @@
+[Unit]
+Description=Nextcloud Prometheus exporter
+Requires=podman-user-wait-network-online.service
+After=nextcloud-app.service
+
+[Container]
+Image=ghcr.io/xperimental/nextcloud-exporter:latest
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :9205 inside the pod; nextcloud.pod publishes 127.0.0.1:9205.
+Environment=NEXTCLOUD_SERVER=https://CHANGE_ME_NEXTCLOUD_DOMAIN
+Environment=NEXTCLOUD_USERNAME=CHANGE_ME_EXPORTER_USER
+Environment=NEXTCLOUD_PASSWORD=CHANGE_ME_EXPORTER_APP_PASSWORD
+Environment=NEXTCLOUD_LISTEN_ADDRESS=:9205
+
+HealthCmd=wget --spider -q http://127.0.0.1:9205/metrics || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

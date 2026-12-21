@@ -1,0 +1,6 @@
+---
+# Compatibility shim for db.yml, which still includes tasks/init-centraldb.yml.
+- name: Setup Central DB
+  vars:
+    central_db_mongo: "{{ central_db_mongo | default(true) }}"
+  ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml

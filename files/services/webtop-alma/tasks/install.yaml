@@ -1,0 +1,75 @@
+---
+# Rootless install for the Alma webtop (KDE Plasma + Selkies) as user
+# `webtop` on the-freezer, plus the core-owned WebUI socket.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Webtop Alma Quadlet
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/webtop-alma.container
+    dest: "/var/home/{{ user }}/.config/containers/systemd/webtop-alma.container"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
+- name: Ensure systemd user unit directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/systemd/user"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Webtop Alma podman auto-update override
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/podman-auto-update.service
+    dest: "/var/home/{{ user }}/.config/systemd/user/podman-auto-update.service"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
+- name: Copy Webtop Alma WebUI socket for core
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/webtop-alma.socket
+    dest: "/var/home/{{ core_user | default('core') }}/.config/systemd/user/webtop-alma.socket"
+    owner: "{{ core_user | default('core') }}"
+    group: "{{ core_user | default('core') }}"
+    mode: '644'
+
+- name: Add Secret - Webtop CF TURN id
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: webtop_cf_turn_id
+    data: "{{ webtop.secrets.CF_TURN_ID }}"
+    state: present
+    skip_existing: false
+
+- name: Add Secret - Webtop CF TURN key
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: webtop_cf_turn_key
+    data: "{{ webtop.secrets.CF_TURN_KEY }}"
+    state: present
+    skip_existing: false
+
+- name: Start Webtop Alma
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: webtop-alma.service
+    state: started

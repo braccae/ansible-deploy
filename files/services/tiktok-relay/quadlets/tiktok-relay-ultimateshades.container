@@ -1,0 +1,12 @@
+[Unit]
+Description=TikTok Relay Server
+After=network-online.target
+
+[Container]
+Image=ghcr.io/braccae/tiktok-relay:latest
+PublishPort=8081:8081
+Environment=TIKTOK_USERNAME=@ultimateshades
+AutoUpdate=registry
+
+[Install]
+WantedBy=default.target

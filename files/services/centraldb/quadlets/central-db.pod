@@ -14,5 +14,5 @@ PublishPort=5432:5432
 
 Volume=/run/backup:/run/backup:z,rshared
 
-[Install]
-WantedBy=default.target
+# [Install]
+# WantedBy=default.target

@@ -1,0 +1,32 @@
+---
+# Rootful Technitium DNS server.
+# Variables:
+#   technitium_publish_ips    addresses to bind DNS/console to
+#   technitium_container_name optional fixed container name (ping: dns-server)
+- name: Copy Technitium Quadlet
+  become: true
+  ansible.builtin.template:
+    src: ../quadlets/technitium.container
+    dest: /etc/containers/systemd/technitium.container
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Ensure Appdata - Technitium
+  become: true
+  ansible.builtin.file:
+    dest: /var/appdata/technitium/{{ item }}
+    owner: root
+    group: root
+    mode: '0755'
+    state: directory
+  loop:
+    - config
+    - logs
+
+- name: Start Technitium
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: technitium.service
+    state: started

@@ -5,7 +5,7 @@
     name: "{{ item.name }}"
     gid: "{{ item.gid | default(omit) }}"
     state: present
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
 
 - name: Create users
   become: true
@@ -14,7 +14,7 @@
     uid: "{{ item.uid | default(omit) }}"
     group: "{{ item.name }}"
     state: present
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
 
 - name: Create User Folders
   become: true
@@ -24,7 +24,7 @@
     owner: "{{ item.name }}"
     group: "{{ item.name }}"
     mode: '0740'
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
 
 - name: Ensure User SubUID
   become: true
@@ -36,7 +36,7 @@
     owner: root
     group: root
     mode: '0644'
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Ensure User SubGID
@@ -49,7 +49,7 @@
     owner: root
     group: root
     mode: '0644'
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 # - name: Create btrfs subvolumes manually
@@ -58,7 +58,7 @@
     #   ansible.builtin.command:
     #     cmd: btrfs subvolume create /var/home/{{ item.name }}/appdata
     #     creates: /var/home/{{ item.name }}/appdata
-    #   loop: "{{ service_users }}"
+    #   loop: "{{ service_users + (service_users_extra | default([])) }}"
     # - name: Create root appdata subvolume
     #   ansible.builtin.command:
     #     cmd: btrfs subvolume create /var/appdata
@@ -71,7 +71,7 @@
     #     group: "{{ item.name }}"
     #     mode: "0700"
     #     state: directory
-    #   loop: "{{ service_users }}"
+    #   loop: "{{ service_users + (service_users_extra | default([])) }}"
     #   loop_control:
     #     label: "{{ item.name }}"
 
@@ -83,7 +83,7 @@
       - enable-linger
       - "{{ item.name }}"
     creates: "/var/lib/systemd/linger/{{ item.name }}"
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Enable Podman socket for lingering service users
@@ -93,7 +93,7 @@
     scope: user
     name: podman.socket
     enabled: true
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Disable Podman service for lingering service users
@@ -103,7 +103,7 @@
     scope: user
     name: podman.service
     enabled: false
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Enable Podman auto update timer for lingering service users
@@ -113,7 +113,7 @@
     scope: user
     name: podman-auto-update.timer
     enabled: true
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Enable Podman restart.service for lingering service users
@@ -123,7 +123,7 @@
     scope: user
     name: podman-restart.service
     enabled: true
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Enable Podman clean-transient.service for lingering service users
@@ -133,7 +133,7 @@
     scope: user
     name: podman-clean-transient.service
     enabled: true
-  loop: "{{ service_users }}"
+  loop: "{{ service_users + (service_users_extra | default([])) }}"
   when: item.linger
 
 - name: Enable Podman auto update timer for system

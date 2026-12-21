@@ -1,0 +1,59 @@
+[Unit]
+Description=Technitium DNS Server
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+{% if technitium_container_name | default('') %}
+ContainerName={{ technitium_container_name }}
+HostName={{ technitium_container_name }}
+{% endif %}
+Image=docker.io/technitium/dns-server:latest
+AutoUpdate=registry
+
+# Active Ports
+# Port 53 must NOT be published on 0.0.0.0: warp-svc owns <mesh-ip>:53.
+# Bind DNS + console to the LAN addresses and loopback only.
+{% for ip in technitium_publish_ips | default(['127.0.0.1']) %}
+PublishPort={{ ip }}:53:53/udp
+PublishPort={{ ip }}:53:53/tcp
+{% endfor %}
+{% for ip in technitium_publish_ips | default(['127.0.0.1']) %}
+PublishPort={{ ip }}:5380:5380/tcp
+{% endfor %}
+# Cluster TLS endpoint (Technitium enables TLS at cluster join)
+PublishPort=53443:53443/tcp
+
+# Initialization Environment Variables (applied only when config dir is empty)
+Environment=DNS_SERVER_DOMAIN=dns-server
+Environment=DNS_SERVER_LOG_FOLDER_PATH=/var/log/technitium/dns
+Environment=DNS_SERVER_LOG_USING_LOCAL_TIME=true
+
+# Recursion (allows RFC1918 private subnets, loopback, and link-local)
+Environment=DNS_SERVER_RECURSION=AllowOnlyForPrivateNetworks
+
+# Ad/Tracker Blocking (AdGuard Home replacement)
+Environment=DNS_SERVER_ENABLE_BLOCKING=true
+Environment=DNS_SERVER_ALLOW_TXT_BLOCKING_REPORT=true
+Environment=DNS_SERVER_BLOCK_LIST_URLS=
+
+# Bind Mounts
+Volume=/var/appdata/technitium/config:/etc/dns:Z
+Volume=/var/appdata/technitium/logs:/var/log/technitium/dns:Z
+
+# Healthcheck
+HealthCmd=curl -f http://127.0.0.1:5380/api/dnsClient/healthCheck | grep '"status":"ok"'
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=10s
+
+# Sysctls
+Sysctl="net.ipv4.ip_local_port_range=1024 65535"
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=Calibre-Web-NextGen (Feeds)
+
+[Container]
+ContainerName=fanfic-cwng-feeds
+Image=ghcr.io/new-usemame/calibre-web-nextgen:latest
+AutoUpdate=registry
+Pod=fanfic.pod
+User=0
+Environment=PUID=2700
+Environment=PGID=2700
+Environment=TZ=UTC
+Environment=CWA_PORT_OVERRIDE=8084
+Environment=CWA_CALIBRE_LIBRARY_DIR=/mnt/feeds
+Environment=CWA_INGEST_FOLDER=/cwa-book-ingest
+Environment=COOKIE_PREFIX=cwng_feeds_
+Environment=DESKTOP_COMPAT_MODE=true
+Environment=TRUSTED_PROXY_COUNT=2
+Environment=TRUSTED_PROXY_NETWORKS=private
+Volume=%h/appdata/fanfiction-subscription-getter/cwng-feeds/config:/config:Z
+Volume=%h/appdata/fanfiction-subscription-getter/cwng-feeds/ingest:/cwa-book-ingest:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

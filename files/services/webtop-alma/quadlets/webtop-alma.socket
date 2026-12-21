@@ -1,0 +1,20 @@
+# User socket unit for the Alma webtop. Install as a rootless Podman unit:
+#
+#   install -m 0644 webtop-alma.socket ~/.config/systemd/user/
+#   systemctl --user enable --now webtop-alma.socket
+#
+# This file must live in ~/.config/systemd/user/ (or /etc/systemd/system/ for
+# rootful); the Quadlet generator only reads *.container from
+# containers/systemd/, not *.socket.
+[Unit]
+Description=Webtop Alma WebUI socket
+
+[Socket]
+ListenStream=127.0.0.1:3000
+# For a host reverse proxy, replace ListenStream with a Unix socket:
+#   ListenStream=%t/webtop-alma-web.sock
+#   SocketMode=0600
+# Accept=no is the default and is required for the single-container model.
+
+[Install]
+WantedBy=sockets.target

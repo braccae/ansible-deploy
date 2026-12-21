@@ -1,20 +1,18 @@
 [Unit]
-Description=trilium Notes (trilium-next)
+Description=Trilium Notes (notes)
 
 [Container]
-Environment=TRILIUM_DATA_DIR=/home/node/trilium-data 
-Environment=USER_UID={{ uid }} 
-Environment=USER_GID={{ gid }}
-
-Image=ghcr.io/triliumnext/notes:latest
+Image=ghcr.io/triliumnext/trilium:latest
 AutoUpdate=registry
 Pod=notes.pod
+Environment=TRILIUM_DATA_DIR=/home/node/trilium-data
+Environment=USER_UID={{ uid }}
+Environment=USER_GID={{ gid }}
 Volume=/var/appdata/trilium-next/data:/home/node/trilium-data:z
-
 Timezone=local
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target.target
+WantedBy=default.target

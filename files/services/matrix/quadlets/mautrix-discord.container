@@ -1,0 +1,25 @@
+[Unit]
+Description=mautrix-discord Matrix bridge with direct media
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=dock.mau.dev/mautrix/discord:latest
+AutoUpdate=registry
+ContainerName=mautrix-discord
+Pod=matrix.pod
+
+# Rootless UID/GID 0 maps to apps:apps on the host, so the bridge's startup
+# script can own and update /data without podman-unshare gymnastics.
+Environment=UID=0
+Environment=GID=0
+Volume=%h/appdata/matrix/discord:/data:z
+
+# The appservice listener also serves direct media mxc URIs. matrix.pod
+# publishes 29334 on host loopback for Caddy at discord-media.pants.place.
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

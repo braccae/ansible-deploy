@@ -1,0 +1,91 @@
+# Mesh-exposed services.
+# Ingress: this Caddy (the-freezer). DNS points at the-freezer's mesh IP
+# (10.64.0.3) for remote clients and 192.168.8.3 for home clients.
+#
+# ACME: the private zone mesh.homelabb.cc shadows the public SOA, so pin
+# public resolvers for the DNS-01 zone lookup / propagation checks.
+#
+# NOTE: upstreams are the current 192.168.8.0/24 addresses. When the backend
+# VLAN migration to 10.8.10.0/24 lands, update the upstreams here.
+
+(mesh_tls) {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1 8.8.8.8
+	}
+}
+
+
+unifi.mesh.homelabb.cc {
+	import mesh_tls
+	log
+	reverse_proxy https://10.8.10.189:11443 {
+		header_up Host {http.request.host}
+		transport http {
+			versions 1.1
+			tls_insecure_skip_verify
+		}
+	}
+}
+
+i2p.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://192.168.8.189:7070
+}
+
+grafana.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.34:3000
+}
+
+changedetection.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.31:5000
+}
+
+shorts.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.36:42356
+}
+
+watchyourlan.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.37:8840
+}
+
+web-check.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.30:3000
+}
+
+llama.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.63:6418
+}
+
+llama-fast.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.74:6418
+}
+
+adguard.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.62
+}
+
+vaultwarden.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://10.8.10.32:8080
+}
+
+download-clients.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://192.168.8.225:8080
+}
+
+
+arr-stack.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy http://127.0.0.1:8000
+}
+

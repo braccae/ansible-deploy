@@ -1,0 +1,22 @@
+{
+	email {env.EMAIL}
+	acme_dns cloudflare {env.CF_API_HOMELAB}
+}
+
+*.mesh.homelabb.cc {
+	tls {
+		dns cloudflare {env.CF_API_HOMELAB}
+		resolvers 1.1.1.1 8.8.8.8
+	}
+	@proxmox host proxmox.mesh.homelabb.cc
+	handle @proxmox {
+		reverse_proxy https://10.8.10.5:8006 {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+	}
+	respond 404
+}
+
+import /caddyfile.d/*.caddyfile

@@ -1,8 +1,7 @@
-[Unit]
-Description=Triullium Notes Pod
-
 [Pod]
-PublishPort=46549:8080
+PodName=notes.pod
+PublishPort=0.0.0.0:46549:8080
+UserNS=keep-id:uid={{ uid }},gid={{ gid }}
 
 [Install]
-WantedBy=multi-user.target.target
+WantedBy=default.target

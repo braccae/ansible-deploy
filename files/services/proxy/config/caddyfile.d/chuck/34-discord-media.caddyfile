@@ -1,0 +1,11 @@
+# mautrix-discord direct media v2. The discord bridge acts as a media-only
+# Matrix homeserver for mxc://discord-media.pants.place/... URIs and serves
+# .well-known/matrix/server, media downloads, key endpoints and federation
+# version here.
+#
+# The DNS record for discord-media.pants.place should be DNS-only, like
+# matrix.pants.place, so media requests do not depend on the Cloudflare proxy.
+https://discord-media.pants.place {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:29334
+}

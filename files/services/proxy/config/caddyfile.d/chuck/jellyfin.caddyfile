@@ -1,0 +1,4 @@
+"https://jellyfin.pants.place" {
+	log
+	reverse_proxy "http://10.64.0.3:8096"
+}

@@ -1,22 +1,35 @@
 [Unit]
 Description=Caddy
+{% if proxy_crowdsec | default(true) %}
+After=crowdsec.service
+{% endif %}
 
 [Container]
 Image=ghcr.io/braccae/caddy:latest
 AutoUpdate=registry
 User=2600:2600
 LogDriver=journald
+{% if proxy_caddy_resolv | default(false) %}
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/resolv.conf:/etc/resolv.conf:ro,z
+{% endif %}
 GroupAdd=190
+{% if proxy_caddy_in_pod | default(true) %}
 Pod=proxy.pod
+{% else %}
+Network=host
+{% endif %}
 
 # PublishPort=80:80
 # PublishPort=443:443
 
-# Network=host
-Volume=/var/home/proxy/appdata/caddy/config:/config:z
-Volume=/var/home/proxy/appdata/caddy/data:/data:z
-Volume=/var/home/proxy/appdata/caddy/caddyfile.d/:/caddyfile.d:z
+{% if proxy_pod_owns_volumes | default(true) %}
+# config, data and caddyfile.d are mounted by proxy.pod
+{% else %}
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config:/config:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/data:/data:z
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/caddyfile.d/:/caddyfile.d:z
 Volume=/etc/ssl/certs/tailscale:/data/tailscale:z
+{% endif %}
 # Volume=/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:z
 
 Secret=admin_email,type=env,target=EMAIL

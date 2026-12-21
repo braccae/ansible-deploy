@@ -1,0 +1,13 @@
+[Unit]
+Description=Run Nextcloud cron.php every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=nextcloud-cron.service
+
+; Kept disabled until the Phase 3 cutover: the Ansible task copies this file
+; but never enables or starts the timer.
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=LiveKit SFU for MatrixRTC
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=docker.io/livekit/livekit-server:v1.13.11
+ContainerName=livekit
+Pod=matrix.pod
+Exec=--config /etc/livekit.yaml
+Volume=%h/appdata/matrix/livekit/config/livekit.yaml:/etc/livekit.yaml:ro,z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

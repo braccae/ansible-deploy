@@ -1,0 +1,21 @@
+[Unit]
+Description=Bluesky Feed Generator Service
+After=network-online.target
+
+[Container]
+Image=ghcr.io/braccae/bsky-feed-from-tv:latest
+
+PublishPort=8000:8000
+
+EnvironmentFile=%h/appdata/bsky-feed-from-tv/env
+
+Volume=%h/appdata/bsky-feed-from-tv/data:/app/data:Z
+
+AutoUpdate=registry
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

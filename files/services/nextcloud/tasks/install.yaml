@@ -1,0 +1,160 @@
+---
+# Rootless install for the Nextcloud pod.
+#
+# Required vars from the playbook (same contract as n8n/centraldb):
+#   user - rootless service user (nextcloud, uid/gid 2900 on likes-it-cold).
+#   uid / gid - ids of that user (from the service_users entry).
+# Optional:
+#   nextcloud_data_dir - defaults to /var/srv/nextcloud/data
+#   nextcloud_start    - defaults to false; the pod is not started until the
+#                        CHANGE_ME values are filled in at cutover.
+#
+# Wired into rootless_services.yaml for likes-it-cold.
+
+- name: Prepare Nextcloud storage
+  ansible.builtin.include_tasks: storage.yaml
+
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/nextcloud"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Nextcloud Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/nextcloud/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+  loop:
+    - nextcloud.pod
+    - nextcloud-postgres.container
+    - nextcloud-app.container
+    - nextcloud-valkey.container
+    - nextcloud-rabbitmq.container
+    - nextcloud-eurooffice-docservice.container
+    - nextcloud-eurooffice-converter.container
+    - nextcloud-eurooffice-proxy.container
+    - nextcloud-eurooffice-schema-init.container
+    - nextcloud-notify-push.container
+    - nextcloud-imaginary.container
+    - nextcloud-whiteboard.container
+    - nextcloud-clamav.container
+    - nextcloud-exporter.container
+
+- name: Ensure systemd user unit directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/systemd/user"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Nextcloud cron units
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/systemd/user/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - nextcloud-cron.service
+    - nextcloud-cron.timer
+
+# The Nextcloud data directory is a bind mount without :U/:Z. The pod runs with
+# keep-id:uid=33,gid=33, so the host user owns the tree and the container sees
+# it as www-data. Seed it with the AIO data before cutover.
+- name: Ensure Nextcloud data directory
+  become: true
+  ansible.builtin.file:
+    dest: "{{ nextcloud_data_dir | default('/var/srv/nextcloud/data') }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0750'
+    state: directory
+
+- name: Ensure Appdata - Nextcloud
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/nextcloud/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+  loop:
+    - config
+    - fonts
+    - postgres-init
+
+# Postgres data lives under appdata, NOT inside /var/srv/nextcloud/data
+# (that tree is the Nextcloud data dir and gets restored/replaced).
+- name: Ensure Appdata - Nextcloud Postgres
+  become: true
+  ansible.builtin.file:
+    dest: /var/home/{{ user }}/appdata/nextcloud/postgres
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0700'
+    state: directory
+
+- name: Copy Postgres init SQL for Euro-Office
+  become: true
+  ansible.builtin.copy:
+    src: ../config/postgres-init.sql
+    dest: >-
+      /var/home/{{ user }}/appdata/nextcloud/postgres-init/10-eurooffice.sql
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0644'
+
+- name: Reload systemd user daemon
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+
+- name: Start Nextcloud pod
+  when: nextcloud_start | default(false)
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: user
+    name: nextcloud-pod
+    state: "started"
+
+# Phase 3 cutover only: nothing below enables or starts the timer on purpose.
+# - name: Enable Nextcloud cron timer
+#   become: true
+#   become_user: "{{ user }}"
+#   ansible.builtin.systemd_service:
+#     scope: user
+#     name: nextcloud-cron.timer
+#     enabled: true
+#     state: started
+
+- name: Proxy Dropin - Nextcloud
+  when: nextcloud_proxy_dropin | default(false)
+  become: true
+  ansible.builtin.template:
+    src: ../config/nextcloud.caddyfile
+    dest: /var/home/proxy/appdata/caddy/caddyfile.d/20-nextcloud.caddyfile
+    owner: proxy
+    group: proxy
+    mode: '755'
+
+# - name: Reload Caddy
+#   become: true
+#   ansible.builtin.systemd_service:
+#     daemon_reload: false
+#     name: proxy-pod
+#     state: "restarted"

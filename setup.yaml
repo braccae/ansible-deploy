@@ -47,11 +47,8 @@
     - name: Setup Backups
       ansible.builtin.include_tasks: files/services/backup/tasks/install.yml
 
-    - name: Setup Central DB
-      ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml
-
-    - name: Setup Crowdsec
-      ansible.builtin.include_tasks: files/services/proxy/tasks/install-crowdsec.yml
-
-    - name: Setup Caddy
-      ansible.builtin.include_tasks: files/services/proxy/tasks/install-caddy.yml
+    # Container services are reconciled by the dedicated playbooks:
+    #   rootful_services.yaml  - central-db, proxy, technitium (rootful)
+    #   rootless_services.yaml - per-user stacks
+    # The old centraldb/crowdsec/caddy includes here ran the proxy with the
+    # wrong layout on bootc hosts and are superseded.

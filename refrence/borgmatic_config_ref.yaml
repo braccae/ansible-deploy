@@ -215,7 +215,7 @@ repositories:
 # details. Defaults to "lz4".
 # compression: lz4
 
-# Mode for recompressing data chunks according to MODE. 
+# Mode for recompressing data chunks according to MODE.
 # Possible modes are:
 #  * "if-different": Recompress if the current compression
 # is with a different compression algorithm.
@@ -1116,8 +1116,8 @@ keep_daily: 7
       # sqlite_command: docker exec sqlite_container sqlite3
 
       # Command to run when restoring a database instead
-      # of "sqlite3". This can be used to run a specific 
-      # sqlite3 version (e.g., one inside a running container). 
+      # of "sqlite3". This can be used to run a specific
+      # sqlite3 version (e.g., one inside a running container).
       # Defaults to "sqlite3".
       # sqlite_restore_command: docker exec sqlite_container sqlite3
 
@@ -1287,23 +1287,23 @@ keep_daily: 7
         # the default is the name of the state.
         # message: A backup job has started.
 
-        # A value of -2, -1, 0 (default), 1 or 2 that 
+        # A value of -2, -1, 0 (default), 1 or 2 that
         # indicates the message priority.
         # priority: 0
 
-        # How many seconds your notification will continue 
+        # How many seconds your notification will continue
         # to be retried (every retry seconds). Defaults to
         # 600. This settings only applies to priority 2
         # notifications.
         # expire: 600
 
-        # The retry parameter specifies how often 
-        # (in seconds) the Pushover servers will send the 
+        # The retry parameter specifies how often
+        # (in seconds) the Pushover servers will send the
         # same notification to the user. Defaults to 30. This
         # settings only applies to priority 2 notifications.
         # retry: 30
 
-        # The name of one of your devices to send just to 
+        # The name of one of your devices to send just to
         # that device instead of all devices.
         # device: pixel8
 
@@ -1311,17 +1311,17 @@ keep_daily: 7
         # Set to false for plain text.
         # html: true
 
-        # The name of a supported sound to override your 
-        # default sound choice. All options can be found 
+        # The name of a supported sound to override your
+        # default sound choice. All options can be found
         # here: https://pushover.net/api#sounds
         # sound: bike
 
-        # Your message's title, otherwise your app's name is 
+        # Your message's title, otherwise your app's name is
         # used.
         # title: A backup job has started.
 
-        # The number of seconds that the message will live, 
-        # before being deleted automatically. The ttl 
+        # The number of seconds that the message will live,
+        # before being deleted automatically. The ttl
         # parameter is ignored for messages with a priority.
         # value of 2.
         # ttl: 3600
@@ -1338,23 +1338,23 @@ keep_daily: 7
         # the default is the name of the state.
         # message: A backup job has finished.
 
-        # A value of -2, -1, 0 (default), 1 or 2 that 
+        # A value of -2, -1, 0 (default), 1 or 2 that
         # indicates the message priority.
         # priority: 0
 
-        # How many seconds your notification will continue 
+        # How many seconds your notification will continue
         # to be retried (every retry seconds). Defaults to
         # 600. This settings only applies to priority 2
         # notifications.
         # expire: 600
 
-        # The retry parameter specifies how often 
-        # (in seconds) the Pushover servers will send the 
+        # The retry parameter specifies how often
+        # (in seconds) the Pushover servers will send the
         # same notification to the user. Defaults to 30. This
         # settings only applies to priority 2 notifications.
         # retry: 30
 
-        # The name of one of your devices to send just to 
+        # The name of one of your devices to send just to
         # that device instead of all devices.
         # device: pixel8
 
@@ -1362,17 +1362,17 @@ keep_daily: 7
         # Set to false for plain text.
         # html: true
 
-        # The name of a supported sound to override your 
-        # default sound choice. All options can be found 
+        # The name of a supported sound to override your
+        # default sound choice. All options can be found
         # here: https://pushover.net/api#sounds
         # sound: bike
 
-        # Your message's title, otherwise your app's name is 
+        # Your message's title, otherwise your app's name is
         # used.
         # title: A backup job has started.
 
-        # The number of seconds that the message will live, 
-        # before being deleted automatically. The ttl 
+        # The number of seconds that the message will live,
+        # before being deleted automatically. The ttl
         # parameter is ignored for messages with a priority.
         # value of 2.
         # ttl: 3600
@@ -1389,23 +1389,23 @@ keep_daily: 7
         # the default is the name of the state.
         # message: A backup job has failed.
 
-        # A value of -2, -1, 0 (default), 1 or 2 that 
+        # A value of -2, -1, 0 (default), 1 or 2 that
         # indicates the message priority.
         # priority: 0
 
-        # How many seconds your notification will continue 
+        # How many seconds your notification will continue
         # to be retried (every retry seconds). Defaults to
         # 600. This settings only applies to priority 2
         # notifications.
         # expire: 600
 
-        # The retry parameter specifies how often 
-        # (in seconds) the Pushover servers will send the 
+        # The retry parameter specifies how often
+        # (in seconds) the Pushover servers will send the
         # same notification to the user. Defaults to 30. This
         # settings only applies to priority 2 notifications.
         # retry: 30
 
-        # The name of one of your devices to send just to 
+        # The name of one of your devices to send just to
         # that device instead of all devices.
         # device: pixel8
 
@@ -1413,17 +1413,17 @@ keep_daily: 7
         # Set to false for plain text.
         # html: true
 
-        # The name of a supported sound to override your 
-        # default sound choice. All options can be found 
+        # The name of a supported sound to override your
+        # default sound choice. All options can be found
         # here: https://pushover.net/api#sounds
         # sound: bike
 
-        # Your message's title, otherwise your app's name is 
+        # Your message's title, otherwise your app's name is
         # used.
         # title: A backup job has started.
 
-        # The number of seconds that the message will live, 
-        # before being deleted automatically. The ttl 
+        # The number of seconds that the message will live,
+        # before being deleted automatically. The ttl
         # parameter is ignored for messages with a priority.
         # value of 2.
         # ttl: 3600

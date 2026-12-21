@@ -1,0 +1,9 @@
+https://pong.leo-banjo.ts.net {
+    log
+    tls /data/tailscale/public.crt /data/tailscale/private.key
+    reverse_proxy https://localhost:9090 {
+        transport http {
+            tls_insecure_skip_verify
+        }
+    }
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=Unbound recursive caching DNS for the Matrix pod
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=docker.io/madnuttah/unbound:latest
+AutoUpdate=registry
+ContainerName=unbound
+Pod=matrix.pod
+Volume=%h/appdata/matrix/unbound/config/unbound.conf:/usr/local/unbound/unbound.conf:ro,z
+
+# If binding 127.0.0.1:53 fails because the pod sysctl is not applied, use:
+# User=0
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

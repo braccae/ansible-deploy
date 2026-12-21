@@ -1,0 +1,20 @@
+[Unit]
+Description=Subtitle Manager
+Requires=
+
+[Container]
+Image=
+AutoUpdate=registry
+Pod=arr-stack.pod
+
+Environment=BAZARR__POSTGRES__HOST={{ central_db_host | default("10.8.10.60") }}
+Environment=BAZARR__POSTGRES__PORT=
+Environment=BAZARR__POSTGRES__USER=
+Environment=BAZARR__SERVER__URLBASE=
+Environment=SONARR__POSTGRES__MAINDB=app_lidarr_main
+Environment=SONARR__POSTGRES__LOGDB=app_lidarr_log
+
+Secret=arr-stack-db-pass,type=env,target=BAZARR__POSTGRES__PASSWORD
+
+[Install]
+WantedBy=default.target

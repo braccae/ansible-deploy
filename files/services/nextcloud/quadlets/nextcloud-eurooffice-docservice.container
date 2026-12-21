@@ -1,0 +1,41 @@
+[Unit]
+Description=Euro-Office document service
+Requires=podman-user-wait-network-online.service nextcloud-postgres.service
+After=nextcloud-postgres.service nextcloud-eurooffice-schema-init.service nextcloud-rabbitmq.service
+
+[Container]
+Image=ghcr.io/euro-office/cluster-docs:v9.3.7-1
+Pod=nextcloud.pod
+
+; Runs as the documentserver user so the shared cache volume is 101:101.
+User=101:101
+
+; Listens on :8000 inside the pod (never published).
+; CHANGE_ME: confirm the cluster-docs role entrypoint for this image tag.
+Exec=docservice
+
+Environment=COMPANY_NAME=euro-office
+; Must match the Nextcloud eurooffice app config jwt_secret (at least 32 chars).
+Environment=JWT_SECRET=CHANGE_ME_EUROOFFICE_JWT_SECRET
+Environment=DB_TYPE=postgres
+Environment=DB_HOST=127.0.0.1
+Environment=DB_PORT=5432
+Environment=DB_NAME=eurooffice
+Environment=DB_USER=CHANGE_ME_EUROOFFICE_DB_USER
+Environment=DB_PWD=CHANGE_ME_EUROOFFICE_DB_PASSWORD
+Environment=AMQP_TYPE=rabbitmq
+Environment=AMQP_URI=amqp://CHANGE_ME_RABBITMQ_USER:CHANGE_ME_RABBITMQ_PASSWORD@127.0.0.1:5672/CHANGE_ME_RABBITMQ_VHOST
+
+; Shared 101:101 cache, also mounted by converter and proxy.
+Volume=nextcloud-eurooffice-cache:/var/lib/euro-office/documentserver/App_Data/cache/files:U
+
+; Custom fonts (Microsoft school fonts .ttf). Uncomment and drop the fonts in
+; %h/appdata/nextcloud/fonts at cutover.
+; Volume=%h/appdata/nextcloud/fonts:/var/www/euro-office/Data/custom-fonts:ro
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

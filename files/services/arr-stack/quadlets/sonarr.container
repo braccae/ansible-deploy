@@ -1,0 +1,23 @@
+[Unit]
+Description=TV Manager
+Requires=
+
+[Container]
+Image=lscr.io/linuxserver/sonarr:latest
+AutoUpdate=registry
+Pod=arr-stack.pod
+
+Environment=SONARR__POSTGRES__HOST={{ central_db_host | default("10.8.10.60") }}
+Environment=SONARR__POSTGRES__PORT=5432
+Environment=SONARR__POSTGRES__USER=arr-stack
+Environment=SONARR__POSTGRES__MAINDB=app_sonarr_main
+Environment=SONARR__POSTGRES__LOGDB=app_sonarr_log
+Secret=arr-stack-db-pass,type=env,target=SONARR__POSTGRES__PASSWORD
+
+Environment=SONARR__SERVER__URLBASE=/app/sonarr
+
+Volume=%h/appdata/arr-stack/sonarr:/config:z
+
+
+[Install]
+WantedBy=default.target

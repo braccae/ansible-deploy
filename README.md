@@ -6,17 +6,34 @@ This project contains Ansible playbooks and configurations for deploying a varie
 
 The following services are deployed by this project:
 
+*   **Arr Stack**: The *arr media stack (lidarr, prowlarr, radarr, sonarr, bazarr, deemix, caddy, tailscale) on the-freezer.
 *   **Auth**: An authentication service based on Authentik.
-*   **Backup**: A backup service based on Borgmatic.
+*   **Backup**: Borgmatic backup configuration and drop-ins.
 *   **CentralDB**: A central database service that provides PostgreSQL, InfluxDB, and MongoDB.
+*   **Crafty Controller**: Minecraft server manager.
+*   **Fanfic**: Fanfiction inbox/subscription stack (AutomatedFanfic, Calibre-Web-NextGen, Dashy, Caddy).
+*   **FlareSolverr**: Proxy server to bypass Cloudflare protection.
+*   **I2P**: i2p border router.
 *   **it-tools**: A collection of useful online tools for developers.
+*   **Jellyfin**: Media server.
+*   **Matrix**: Tuwunel homeserver with bridges, LiveKit, ntfy, Hookshot, maubot, Unbound and Valkey.
 *   **Matterbridge**: A bridge between a variety of chat protocols.
 *   **n8n**: A workflow automation tool.
+*   **Nextcloud**: Nextcloud pod (FrankenPHP, Valkey, RabbitMQ, Euro-Office, Postgres, supporting services).
 *   **OpenWebUI**: A user-friendly web interface for LLMs.
+*   **Proxy**: Caddy reverse proxy with Crowdsec and Cloudflare tunnels. The
+    consolidated public proxy is **caddy-public** (a libvirt VM on ping, VLAN
+    255, managed by `files/services/proxy/tasks/install-caddy-public.yml`).
+    The rootful proxy layouts on the-freezer (pod), chuck (pod) and
+    likes-it-cold (standalone Caddy) are **transitional** and stay modelled
+    until they are retired - they are not the target state.
 *   **Searx-ng**: A privacy-respecting, hackable metasearch engine.
-*   **Unifi**: The Unifi Network Application.
+*   **Technitium**: DNS server.
+*   **Trilium Next**: Notes.
+*   **Unifi**: The Unifi Network Application (legacy; ping now runs the manually installed UniFi OS Server).
 *   **Vault**: A secret management tool from HashiCorp.
 *   **Vaultwarden**: An unofficial Bitwarden server implementation.
+*   **Webtop / Webtop Alma**: Browser-in-a-container desktops.
 *   **Windmill**: An open-source developer platform to build production-grade workflows and UIs from scripts.
 
 ### Work in Progress (WIP)
@@ -25,15 +42,10 @@ The following services are still under development and may not be fully function
 
 *   **Audiomuse-AI**
 *   **Changedetection.io**
-*   **Crafty Controller**
 *   **Feedcord**
-*   **i2p**
-*   **Jellyfin**
 *   **Music-Stack**
 *   **Ollama**
-*   **Proxy**
 *   **Shorts-Bot**
-*   **trilium-Next**
 *   **Warrior**
 
 ## Ansible Roles and Playbooks

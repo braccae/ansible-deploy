@@ -1,0 +1,7 @@
+https://ntfy.pants.place {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8085 {
+        # SSE / UnifiedPush streams
+        flush_interval -1
+    }
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Caddy Public reverse proxy
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=caddy
+Image=ghcr.io/braccae/caddy:latest
+Network=host
+AutoUpdate=registry
+EnvironmentFile={{ caddy_public_root | default('/var/home/core/caddy') }}/cf.env
+Environment=MODE=prod
+Volume={{ caddy_public_root | default('/var/home/core/caddy') }}/prod.Caddyfile:/etc/caddy/prod.Caddyfile:z
+Volume={{ caddy_public_root | default('/var/home/core/caddy') }}/caddyfile.d:/caddyfile.d:z
+Volume={{ caddy_public_root | default('/var/home/core/caddy') }}/data:/data:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

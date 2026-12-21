@@ -1,0 +1,26 @@
+[Unit]
+Description=The Arr Stack
+
+[Pod]
+UserNS=keep-id
+Network=pasta:-T,5432:5432
+
+
+#Prowlarr
+PublishPort=9696:9696
+#lidarr 
+PublishPort=8686:8686
+#radarr
+PublishPort=7878:7878
+#Sonarr
+PublishPort=8989:8989
+#Caddy
+PublishPort=8000:80
+#Deemix
+PublishPort=6595:6595
+
+Volume=/var/mnt/HDD/Media:/mnt/Media
+Volume=/var/mnt/Downloads:/mnt/Downloads
+
+[Install]
+WantedBy=default.target

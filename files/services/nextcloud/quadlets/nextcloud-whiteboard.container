@@ -1,0 +1,29 @@
+[Unit]
+Description=Nextcloud Whiteboard backend
+Requires=podman-user-wait-network-online.service
+After=nextcloud-app.service
+
+[Container]
+; CHANGE_ME: confirm the whiteboard image/tag for Nextcloud 35.
+Image=ghcr.io/nextcloud/whiteboard:latest
+AutoUpdate=registry
+Pod=nextcloud.pod
+
+; Listens on :3002 inside the pod (never published).
+Environment=PORT=3002
+Environment=NEXTCLOUD_URL=http://127.0.0.1:8080
+Environment=JWT_SECRET_KEY=CHANGE_ME_WHITEBOARD_JWT_SECRET
+
+; /health returns 404; the server exposes /status.
+HealthCmd=wget --spider -q http://127.0.0.1:3002/status || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

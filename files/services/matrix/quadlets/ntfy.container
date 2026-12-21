@@ -1,0 +1,18 @@
+[Unit]
+Description=ntfy push server for Matrix UnifiedPush
+After=matrix-pod.service
+Requires=matrix-pod.service
+
+[Container]
+Image=docker.io/binwiederhier/ntfy:v2.37.2
+ContainerName=ntfy
+Pod=matrix.pod
+Exec=serve
+Volume=%h/appdata/matrix/ntfy/config/server.yml:/etc/ntfy/server.yml:ro,z
+Volume=%h/appdata/matrix/ntfy/data:/var/cache/ntfy:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

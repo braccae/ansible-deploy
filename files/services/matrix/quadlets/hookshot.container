@@ -1,0 +1,23 @@
+[Unit]
+Description=Matrix Hookshot bridge (feeds, generic webhooks, widgets)
+After=matrix-pod.service continuwuity.service
+Requires=matrix-pod.service
+
+[Container]
+Image=ghcr.io/matrix-org/matrix-hookshot:latest
+AutoUpdate=registry
+ContainerName=hookshot
+Pod=matrix.pod
+
+# config.yml, registration.yml and passkey.pem live here. The image's default
+# CMD already points at /data/config.yml and /data/registration.yml.
+Volume=%h/appdata/matrix/hookshot:/data:z
+
+# The appservice listener (9993) is pod-local. Webhooks (9000) and widgets
+# (9002) are published by matrix.pod on host loopback and reached via Caddy.
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

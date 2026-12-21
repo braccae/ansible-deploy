@@ -1,0 +1,46 @@
+---
+# Rootless install for the Webtop (linuxserver KDE) pod as `apps`.
+# The pod is present but not started on the-freezer (webtop_start=false).
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/webtop"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Webtop Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/webtop/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - webtop.pod
+    - webtop.container
+    - webtop-net.container
+
+# appdata/webtop is created by the container and owned by the mapped subuid.
+
+- name: Add Secret - Webtop tailscale key
+  become: true
+  become_user: "{{ user }}"
+  containers.podman.podman_secret:
+    name: webtop_tskey
+    data: "{{ webtop.secrets.TSKEY }}"
+    state: present
+    skip_existing: false
+
+- name: Start Webtop pod
+  when: webtop_start | default(false)
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: webtop-pod
+    state: "started"

@@ -1,0 +1,81 @@
+---
+# Rootless install for the Fanfic stack (inbox, caddy, dashy, automated-ffdl,
+# calibre-web-nextgen) as user `media` on the-freezer.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd/fanfic"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy Fanfic Quadlets
+  become: true
+  ansible.builtin.copy:
+    src: "../quadlets/{{ item }}"
+    dest: "/var/home/{{ user }}/.config/containers/systemd/fanfic/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+  loop:
+    - fanfic.pod
+    - fanfic-aff-feeds.container
+    - fanfic-aff-subscriptions.container
+    - fanfic-caddy.container
+    - fanfic-cwng-feeds.container
+    - fanfic-cwng-subscriptions.container
+    - fanfic-dashy.container
+    - fanfic-inbox.container
+
+- name: Ensure Appdata directories
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/fanfiction-subscription-getter/{{ item }}"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+  loop:
+    - automatedfanfic/config
+    - automatedfanfic/data
+    - automatedfanfic-feeds/config
+    - automatedfanfic-feeds/data
+    - caddy/config
+    - caddy/data
+    - calibre-web/config
+    - cwng-feeds/config
+    - cwng-feeds/ingest
+    - cwng-subscriptions-ingest
+    - dashy
+    - feeds
+    - feeds-data
+    - mail
+
+- name: Ensure Fanfic secrets directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/appdata/fanfiction-subscription-getter/secrets"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0700'
+    state: directory
+
+- name: Template Fanfic secrets env
+  become: true
+  ansible.builtin.template:
+    src: ../config/aff.env
+    dest: "/var/home/{{ user }}/appdata/fanfiction-subscription-getter/secrets/aff.env"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '0600'
+
+- name: Start Fanfic pod
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: fanfic-pod
+    state: "started"

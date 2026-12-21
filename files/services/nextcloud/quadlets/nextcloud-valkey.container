@@ -1,0 +1,29 @@
+[Unit]
+Description=Nextcloud Valkey cache
+After=network-online.target
+
+[Container]
+Image=docker.io/valkey/valkey:8-alpine
+Pod=nextcloud.pod
+
+; Valkey has no env-based requirepass option: a shell wrapper expands the
+; container env into --requirepass. "$$" is a literal "$" for systemd.
+Environment=VALKEY_PASSWORD=CHANGE_ME_VALKEY_PASSWORD
+Exec=sh -c 'exec valkey-server --requirepass "$$VALKEY_PASSWORD" --maxmemory-policy noeviction'
+
+; Persistent cache volume.
+Volume=nextcloud-valkey-data:/data
+
+HealthCmd=valkey-cli -a "$$VALKEY_PASSWORD" ping | grep PONG
+HealthStartupInterval=20s
+HealthInterval=30s
+HealthTimeout=3s
+HealthRetries=5
+HealthStartPeriod=20s
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=default.target

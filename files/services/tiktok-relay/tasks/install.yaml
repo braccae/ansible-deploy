@@ -1,0 +1,29 @@
+---
+# Rootless install for the TikTok relay as user `apps` on chuck.
+- name: Ensure Quadlet directory
+  become: true
+  ansible.builtin.file:
+    dest: "/var/home/{{ user }}/.config/containers/systemd"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '755'
+    state: directory
+
+- name: Copy TikTok Relay Quadlet
+  become: true
+  ansible.builtin.copy:
+    src: ../quadlets/tiktok-relay-ultimateshades.container
+    dest: "/var/home/{{ user }}/.config/containers/systemd/tiktok-relay-ultimateshades.container"
+    owner: "{{ user }}"
+    group: "{{ user }}"
+    mode: '644'
+
+- name: Start TikTok Relay
+  become: true
+  become_user: "{{ user }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    scope: "user"
+    name: tiktok-relay-ultimateshades.service
+    state: started

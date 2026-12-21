@@ -58,7 +58,7 @@
     login_unix_socket: /run/postgres
     login_user: admin
     login_password: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    db: app_vault
+    login_db: app_vault
     name: vault_kv_store
     columns:
       - name: parent_path
@@ -73,9 +73,15 @@
         collate: C
       - name: value
         type: BYTEA
-    primary_key:
-      - path
-      - key
+
+- name: Create vault table primary key
+  when: init
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres
+    login_user: admin
+    login_password: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+    login_db: app_vault
+    query: ALTER TABLE vault_kv_store ADD PRIMARY KEY (path, key)
 
 - name: Create index on parent_path
   when: init
@@ -83,8 +89,9 @@
     login_unix_socket: /run/postgres
     login_user: admin
     login_password: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    db: app_vault
+    login_db: app_vault
     table: vault_kv_store
+    idxname: vault_kv_store_parent_path_idx
     columns:
       - parent_path
 

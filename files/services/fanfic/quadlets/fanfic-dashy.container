@@ -1,0 +1,16 @@
+[Unit]
+Description=Dashy dashboard for Fanfic stack
+
+[Container]
+ContainerName=fanfic-dashy
+Image=docker.io/lissy93/dashy:latest
+AutoUpdate=registry
+User=0:0
+Pod=fanfic.pod
+Volume=%h/appdata/fanfiction-subscription-getter/dashy:/app/user-data:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

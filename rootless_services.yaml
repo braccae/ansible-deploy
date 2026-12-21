@@ -5,13 +5,36 @@
   vars:
     init: true
     restore: false
+    all_service_users: "{{ service_users + (service_users_extra | default([])) }}"
 
   tasks:
-    - name: Install n8n
-      when: ansible_hostname in ['chuck']
+    # =====================================================================
+    # the-freezer
+    # =====================================================================
+    - name: Install Crafty (the-freezer)
+      when: ansible_hostname == 'the-freezer'
       vars:
         user: apps
-        user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/crafty-conftroller/tasks/install.yaml
+
+    - name: Install it-tools (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        ts_proxykey: "{{ secrets.tailscale_proxykey }}"
+      ansible.builtin.include_tasks: files/services/it-tools/tasks/install.yaml
+
+    - name: Install n8n (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
         uid: "{{ user_data.uid }}"
         gid: "{{ user_data.gid }}"
         base_url: "{{ n8n.vars.BASE_URL }}"
@@ -22,30 +45,169 @@
         runner_auth_token: "{{ n8n.secrets.RUNNER_AUTH_TOKEN }}"
       ansible.builtin.include_tasks: files/services/n8n/tasks/install.yaml
 
-    # - name: Install Matterbridge
-    #   when: ansible_hostname in ['chuck']
-    #   vars:
-    #     user: apps
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #   ansible.builtin.include_tasks: files/services/matterbridge/tasks/install.yaml
+    - name: Install NocoDB (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        nocodb_public_url: "{{ nocodb.vars.BASE_URL }}"
+        nocodb_admin_email: "{{ nocodb.vars.ADMIN_EMAIL }}"
+        jwt_secret: "{{ nocodb.secrets.JWT_SECRET }}"
+        admin_password: "{{ nocodb.secrets.ADMIN_PASSWORD }}"
+        db_pass: "{{ nocodb.secrets.DB_PASS }}"
+        db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+      ansible.builtin.include_tasks: files/services/nocodb/tasks/install.yaml
 
-    # - name: Install openwebui
-    #   when: ansible_hostname in ['pong']
-    #   vars:
-    #     user: apps
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #     base_url: "{{ openwebui.vars.BASE_URL }}"
-    #     embedding_model: "{{ openwebui.vars.EMBEDDING_MODEL }}"
-    #     secret_key: "{{ openwebui.secrets.SECRET_KEY }}"
-    #     db_pass: "{{ openwebui.secrets.DB_PASS }}"
-    #     db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    #   ansible.builtin.include_tasks: files/services/openwebui/tasks/install.yaml
+    - name: Install Trilium notes (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/trilium-next/tasks/install.yaml
 
-    - name: Shorts Bot Setup
+    - name: Install Open WebUI (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        base_url: "{{ openwebui.vars.BASE_URL }}"
+        embedding_model: "{{ openwebui.vars.EMBEDDING_MODEL }}"
+        secret_key: "{{ openwebui.secrets.SECRET_KEY }}"
+        db_pass: "{{ openwebui.secrets.DB_PASS }}"
+        db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+        ts_proxykey: "{{ secrets.tailscale_proxykey }}"
+      ansible.builtin.include_tasks: files/services/openwebui/tasks/install.yaml
+
+    - name: Install Webtop pod (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        webtop_start: false
+      ansible.builtin.include_tasks: files/services/webtop/tasks/install.yaml
+
+    - name: Install Webtop Alma (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: webtop
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        core_user: core
+      ansible.builtin.include_tasks: files/services/webtop-alma/tasks/install.yaml
+
+    - name: Install Vaultwarden (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: auth
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        vaultwarden_db_pass: "{{ vaultwarden.secrets.DB_PASS }}"
+        db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+        ts_proxykey: "{{ secrets.tailscale_proxykey }}"
+      ansible.builtin.include_tasks: files/services/vaultwarden/tasks/install.yaml
+
+    - name: Install Arr Stack (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: media
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/arr-stack/tasks/install.yaml
+
+    - name: Install Fanfic stack (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: media
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/fanfic/tasks/install.yaml
+
+    - name: Install Jellyfin (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      vars:
+        user: media
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/jellyfin/tasks/install.yaml
+
+    # =====================================================================
+    # likes-it-cold
+    # =====================================================================
+    - name: Install Nextcloud (likes-it-cold)
+      when: ansible_hostname == 'likes-it-cold'
+      vars:
+        user: nextcloud
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        nextcloud_start: true
+        nextcloud_proxy_dropin: false
+      ansible.builtin.include_tasks: files/services/nextcloud/tasks/install.yaml
+
+    # =====================================================================
+    # chuck
+    # =====================================================================
+    - name: Install Matrix stack (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/matrix/tasks/install.yaml
+
+    - name: Install searx-ng (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+        base_url: "{{ searxng.vars.BASE_URL }}"
+        secret_key: "{{ searxng.secrets.SECRET_KEY }}"
+      ansible.builtin.include_tasks: files/services/searx-ng/tasks/install.yaml
+
+    - name: Install Matterbridge (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/matterbridge/tasks/install.yaml
+
+    - name: Install TikTok relay (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/tiktok-relay/tasks/install.yaml
+
+    - name: Install Bluesky feed generator (chuck)
+      when: ansible_hostname == 'chuck'
+      vars:
+        user: apps
+        user_data: "{{ all_service_users | selectattr('name', 'equalto', user) | first }}"
+        uid: "{{ user_data.uid }}"
+        gid: "{{ user_data.gid }}"
+      ansible.builtin.include_tasks: files/services/bsky-feed-from-tv/tasks/install.yaml
+
+    - name: Shorts Bot Setup (chuck)
       when: ansible_hostname == 'chuck'
       block:
         - name: Ensure Shorts DB User
@@ -65,69 +227,6 @@
             owner: shorts
             state: present
 
-    - name: Install Authentik
-      when: ansible_hostname in ['chuck']
-      vars:
-        user: auth
-        user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-        uid: "{{ user_data.uid }}"
-        gid: "{{ user_data.gid }}"
-        authentik_version: '2025.10'
-        email_use_tls: true
-        email_use_ssl: false
-        email_timeout: 15
-        email_port: 587
-        email_from: "{{ authentik.vars.EMAIL_FROM }}"
-      ansible.builtin.include_tasks: files/services/auth/tasks/install.yaml
-
-    - name: Install searx-ng
-      when: ansible_hostname == 'chuck'
-      vars:
-        user: apps
-        user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-        uid: "{{ user_data.uid }}"
-        gid: "{{ user_data.gid }}"
-        base_url: "{{ searxng.vars.BASE_URL }}"
-        secret_key: "{{ searxng.secrets.SECRET_KEY }}"
-      ansible.builtin.include_tasks: files/services/searx-ng/tasks/install.yaml
-
-    # - name: Install Vaultwarden
-    #   when: ansible_hostname in ['pong']
-    #   vars:
-    #     user: auth
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #     vaultwarden_db_pass: "{{ vaultwarden.secrets.DB_PASS }}"
-    #     db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    #     ts_proxykey: "{{ secrets.tailscale_proxykey }}"
-    #   ansible.builtin.include_tasks: files/services/vaultwarden/tasks/install.yaml
-
-    # - name: Install IT Tools
-    #   when: ansible_hostname in ['pong']
-    #   vars:
-    #     user: apps
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #     ts_proxykey: "{{ secrets.tailscale_proxykey }}"
-    #   ansible.builtin.include_tasks: files/services/it-tools/tasks/install.yaml
-
-    # - name: Install NocoDB
-    #   when: ansible_hostname in ['the-freezer']
-    #   vars:
-    #     user: apps
-    #     user_data: "{{ service_users | selectattr('name', 'equalto', user) | first }}"
-    #     uid: "{{ user_data.uid }}"
-    #     gid: "{{ user_data.gid }}"
-    #     nocodb_public_url: "{{ nocodb.vars.BASE_URL }}"
-    #     nocodb_admin_email: "{{ nocodb.vars.ADMIN_EMAIL }}"
-    #     jwt_secret: "{{ nocodb.secrets.JWT_SECRET }}"
-    #     admin_password: "{{ nocodb.secrets.ADMIN_PASSWORD }}"
-    #     db_pass: "{{ nocodb.secrets.DB_PASS }}"
-    #     db_admin_pass: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    #   ansible.builtin.include_tasks: files/services/nocodb/tasks/install.yaml
-
 - name: Dropins
   become: true
   hosts: init
@@ -135,59 +234,26 @@
     init: true
     restore: false
   tasks:
-    - name: Proxy Dropin - PPC
-      when: ansible_hostname in ['chuck', 'likes-it-cold']
-      become: true
-      vars:
-        upstream: "{{ pants_place_cloud_upstream }}"
-        domain: "https://cloud.pants.place"
-      ansible.builtin.template:
-        src: templates/caddyfile/caddyfile_http.j2
-        dest: /var/home/proxy/appdata/caddy/caddyfile.d/pants-place-cloud.caddyfile
-        owner: proxy
-        group: proxy
-        mode: "755"
+    # Caddy drop-ins are host-managed: caddyfile.d contains hand-written
+    # service files that are not yet modelled in this repo (see
+    # RECONCILE-REPORT.md). Only the generic templates are still applied.
 
-    - name: Proxy Dropin - jellyfin
-      when: ansible_hostname in ['chuck', 'likes-it-cold']
-      become: true
-      vars:
-        upstream: "{{ jellyfin_upstream }}"
-        domain: "https://jellyfin.pants.place"
-      ansible.builtin.template:
-        src: templates/caddyfile/caddyfile_http.j2
-        dest: /var/home/proxy/appdata/caddy/caddyfile.d/jellyfin.caddyfile
-        owner: proxy
-        group: proxy
-        mode: "755"
+    - name: Reload Caddy (the-freezer)
+      when: ansible_hostname == 'the-freezer'
+      ansible.builtin.systemd_service:
+        daemon_reload: false
+        name: proxy-pod
+        state: "restarted"
 
-    # - name: Proxy Cockpit ws to tailscale
-    #   # when: ansible_hostname in ['pong', 'the-freezer']
-    #   become: true
-    #   vars:
-    #     domain: "https://{{ inventory_hostname }}.{{ secrets.tailscale_subdomain }}.ts.net"
-    #     upstream: "localhost:9090"
-    #   ansible.builtin.template:
-    #     dest: /var/home/proxy/appdata/caddy/caddyfile.d/00-cockpit.caddyfile
-    #     src: templates/caddyfile/caddyfile_https_ts.j2
-    #     owner: proxy
-    #     group: proxy
-    #     mode: "755"
+    - name: Reload Caddy (likes-it-cold)
+      when: ansible_hostname == 'likes-it-cold'
+      ansible.builtin.systemd_service:
+        daemon_reload: false
+        name: caddy
+        state: "restarted"
 
-    # - name: Proxy Dropin - nocodb
-    #   when: ansible_hostname in ['the-freezer']
-    #   become: true
-    #   vars:
-    #     upstream: "localhost:8080"
-    #     domain: "{{ nocodb.vars.BASE_URL }}"
-    #   ansible.builtin.template:
-    #     src: templates/caddyfile/caddyfile_http.j2
-    #     dest: /var/home/proxy/appdata/caddy/caddyfile.d/20-nocodb.caddyfile
-    #     owner: proxy
-    #     group: proxy
-    #     mode: "755"
-
-    - name: Reload Caddy
+    - name: Reload Caddy (chuck)
+      when: ansible_hostname == 'chuck'
       ansible.builtin.systemd_service:
         daemon_reload: false
         name: proxy-pod
