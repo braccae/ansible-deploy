@@ -94,19 +94,35 @@
   loop_control:
     label: "{{ item.path }}"
 
-- name: Require the PostgreSQL storage settings
+# The connection URL is a secret and never a playbook value in the repo. It
+# can be supplied from vaulted vars (create/rotate the Podman secret) or it may
+# already live only in the OpenBao user's Podman secret store on the host.
+- name: Check for the existing OpenBao PostgreSQL connection secret
+  ansible.builtin.command:
+    argv: [podman, secret, exists, "{{ openbao_pg_secret_name | default('openbao_pg_connection') }}"]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+  register: openbao_pg_secret_exists
+  changed_when: false
+  failed_when: false
+  when:
+    - (openbao_storage_backend | default('postgresql')) == 'postgresql'
+    - openbao_pg_connection_url | default('') | length == 0
+
+- name: Require the PostgreSQL connection URL or an existing secret
   ansible.builtin.assert:
     that:
-      - openbao_pg_connection_url is defined
-      - openbao_pg_connection_url | length > 0
+      - openbao_pg_connection_url | default('') | length > 0 or openbao_pg_secret_exists.rc == 0
     fail_msg: >-
-      openbao_storage_backend=postgresql needs openbao_pg_connection_url in
-      vaulted vars. Create the role and database first with
-      config/postgres-init.sql (see README.md).
+      openbao_storage_backend=postgresql needs either openbao_pg_connection_url
+      in vaulted vars or an existing Podman secret. Create the role and
+      database first with config/postgres-init.sql (see README.md).
     quiet: true
-  when: (openbao_storage_backend | default('raft')) == 'postgresql'
+  when: (openbao_storage_backend | default('postgresql')) == 'postgresql'
 
-- name: Create the OpenBao PostgreSQL connection secret
+- name: Create or update the OpenBao PostgreSQL connection secret
   containers.podman.podman_secret:
     name: "{{ openbao_pg_secret_name | default('openbao_pg_connection') }}"
     data: "{{ openbao_pg_connection_url }}"
@@ -117,7 +133,9 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
   no_log: true
-  when: (openbao_storage_backend | default('raft')) == 'postgresql'
+  when:
+    - (openbao_storage_backend | default('postgresql')) == 'postgresql'
+    - openbao_pg_connection_url | default('') | length > 0
 
 - name: Install the PostgreSQL bootstrap SQL
   ansible.builtin.copy:
@@ -126,7 +144,7 @@
     owner: root
     group: "{{ openbao_user | default('vault') }}"
     mode: "0640"
-  when: (openbao_storage_backend | default('raft')) == 'postgresql'
+  when: (openbao_storage_backend | default('postgresql')) == 'postgresql'
 
 - name: Render the OpenBao server configuration
   ansible.builtin.template:

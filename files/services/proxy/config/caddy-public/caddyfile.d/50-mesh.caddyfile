@@ -118,12 +118,27 @@ webtop.homelabb.cc {
 	reverse_proxy http://10.8.10.237:30000
 }
 
-# OpenBao - owner-approved ingress target (end-to-end TLS). Keep this block
-# disabled until the server is initialized: an uninitialized OpenBao lets the
-# first visitor take the root token. Add the Cloudflare Access application
-# (see files/services/openbao/README.md) before the hostname answers publicly.
-# OpenBao's listener is loopback-only today, so the block would answer 502
-# until it is bound to 10.8.10.237:8200 with TLS.
+# OpenBao - owner-approved ingress target at openbao.mesh.homelabb.cc.
+# `mesh_tls` is the public ACME issuer (Cloudflare DNS-01) that terminates TLS
+# for browsers and LAN clients. The hop to the-freezer is TLS as well.
+#
+# Keep this block disabled until the server is initialized: an uninitialized
+# OpenBao lets the first visitor take the root token. Add the Cloudflare Access
+# application (see files/services/openbao/README.md) before the hostname
+# answers publicly, then set openbao_ingress_enabled=true for the caddy-public
+# play (and openbao_tls_disable=false on the OpenBao server).
+{% if openbao_ingress_enabled | default(false) | bool %}
+openbao.mesh.homelabb.cc {
+	import mesh_tls
+	reverse_proxy {{ openbao_backend_url | default('https://10.8.10.237:8200') }} {
+{% if openbao_backend_tls_ca | default('') | length > 0 %}
+		transport http {
+			tls_trusted_ca_certs {{ openbao_backend_tls_ca }}
+		}
+{% endif %}
+	}
+}
+{% else %}
 # openbao.mesh.homelabb.cc {
 # 	import mesh_tls
 # 	reverse_proxy https://10.8.10.237:8200 {
@@ -133,3 +148,4 @@ webtop.homelabb.cc {
 # 		}
 # 	}
 # }
+{% endif %}

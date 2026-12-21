@@ -25,8 +25,14 @@
     openbao_server_enabled: true
     openbao_user: vault
     openbao_user_home: /var/lib/vault
-    openbao_subid_start: 2300000
+    # The vault user is uid 2802 on the-freezer, so the fleet convention
+    # (uid * 1000) gives 2802000. It used to be 2300000, which auth already
+    # owns: overlapping ranges let each user's rootless containers map the
+    # other's files. Changing it needs podman system migrate (see
+    # install-user.yaml); openbao_subid_migrate runs that migration.
+    openbao_subid_start: 2802000
     openbao_subid_count: 65536
+    openbao_subid_migrate: false
     openbao_seal_enabled: true
     openbao_seal_key_id: tpm-1
     openbao_seal_secret_name: openbao_unseal
@@ -35,18 +41,23 @@
     openbao_seal_provision_key_file: ""
     openbao_tpm2_device: /dev/tpmrm0
     openbao_script_dir: /etc/openbao/scripts
-    # Storage. PostgreSQL is fully supported by OpenBao 2.7 but needs a role,
-    # database and password first (config/postgres-init.sql). Raft stays the
-    # default until the owner provisions them; see README.md.
-    openbao_storage_backend: raft
+    # Storage. The owner chose the local per-host pg19 (127.0.0.1:5433) over
+    # Raft so Postgres tooling can back it up later; the central Postgres is
+    # out of scope. The role/database come from config/postgres-init.sql and
+    # the connection URL lives in a Podman secret (never this file).
+    openbao_storage_backend: postgresql
     openbao_pg_ha_enabled: false
     openbao_pg_max_parallel: 128
     openbao_pg_max_idle_connections: 16
     openbao_pg_secret_name: openbao_pg_connection
-    # openbao_pg_connection_url comes from vaulted vars (never this file).
+    # openbao_pg_connection_url is optional: set it (vaulted vars) to create
+    # or rotate the Podman secret, or leave it unset when the secret already
+    # exists on the host.
     # TLS. End-to-end TLS to caddy-public is owner-approved but stays off
     # while the listener is loopback-only (before initialization).
     openbao_tls_disable: true
+    openbao_listen_address: 127.0.0.1:8200
+    openbao_cluster_listen_address: 127.0.0.1:8201
     openbao_tls_cert_src: ""
     openbao_tls_key_src: ""
     openbao_tls_cert_file: /openbao/config/tls/server.crt
