@@ -1,0 +1,128 @@
+---
+# One Authentik group -> OpenBao OIDC role plus its policy. Included by
+# configure-authentik-oidc.yaml with openbao_group set.
+- name: Install the OIDC policy definition for {{ openbao_group.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/authentik-human.hcl
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_group.policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed policy definition for {{ openbao_group.name }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_group.policy }}.hcl"
+  register: openbao_group_policy_file
+
+- name: Read the current policy for {{ openbao_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_group.policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_group_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the policy for {{ openbao_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_group.policy }}"
+      - "/openbao/config/policies/{{ openbao_group.policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_group_policy_current.rc != 0 or
+    openbao_group_policy_current.stdout | trim !=
+    openbao_group_policy_file.content | b64decode | trim
+  changed_when: true
+  no_log: true
+
+- name: Install the OIDC role definition for {{ openbao_group.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/oidc-role-human.json
+    dest: "{{ openbao_server_root }}/config/oidc-role-{{ openbao_group.name }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the current OIDC role for {{ openbao_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/oidc/role/{{ openbao_group.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_group_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current OIDC role for {{ openbao_group.name }}
+  ansible.builtin.set_fact:
+    openbao_group_role: >-
+      {{ ((openbao_group_role_current.stdout | from_json).data)
+         if openbao_group_role_current.rc == 0 else {} }}
+
+- name: Write the OIDC role for {{ openbao_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/oidc/role/{{ openbao_group.name }}"
+      - "@/openbao/config/oidc-role-{{ openbao_group.name }}.json"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_group_role_current.rc != 0 or
+    openbao_group_role.user_claim | default('') != openbao_oidc_user_claim or
+    openbao_group_role.oidc_scopes | default([]) | sort != openbao_oidc_scopes | sort or
+    (openbao_group_role.bound_claims | default({})).get('groups', []) != [openbao_group.name] or
+    openbao_group_role.allowed_redirect_uris | default([]) | sort != openbao_oidc_allowed_redirect_uris | sort or
+    openbao_group_role.token_policies | default([]) != [openbao_group.policy] or
+    openbao_group_role.token_ttl | default(0) | int != openbao_oidc_token_ttl | default(900) | int or
+    openbao_group_role.token_max_ttl | default(0) | int != openbao_oidc_token_max_ttl | default(3600) | int or
+    not (openbao_group_role.token_no_default_policy | default(false))
+  changed_when: true
+  no_log: true

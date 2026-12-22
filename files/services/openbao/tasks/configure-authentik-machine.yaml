@@ -1,0 +1,127 @@
+---
+# One Authentik service account -> OpenBao JWT role plus its policy. Included
+# by configure-authentik-m2m.yaml with openbao_machine set.
+- name: Install the machine policy definition for {{ openbao_machine.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/authentik-machine.hcl
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_machine.policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed policy definition for {{ openbao_machine.name }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_machine.policy }}.hcl"
+  register: openbao_machine_policy_file
+
+- name: Read the current policy for {{ openbao_machine.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_machine.policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_machine_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the policy for {{ openbao_machine.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_machine.policy }}"
+      - "/openbao/config/policies/{{ openbao_machine.policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_machine_policy_current.rc != 0 or
+    openbao_machine_policy_current.stdout | trim !=
+    openbao_machine_policy_file.content | b64decode | trim
+  changed_when: true
+  no_log: true
+
+- name: Install the JWT role definition for {{ openbao_machine.name }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/jwt-authentik-role.json
+    dest: "{{ openbao_server_root }}/config/jwt-authentik-role-{{ openbao_machine.name }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the current JWT role for {{ openbao_machine.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/jwt-authentik/role/{{ openbao_machine.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_machine_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current JWT role for {{ openbao_machine.name }}
+  ansible.builtin.set_fact:
+    openbao_machine_role: >-
+      {{ ((openbao_machine_role_current.stdout | from_json).data)
+         if openbao_machine_role_current.rc == 0 else {} }}
+
+- name: Write the JWT role for {{ openbao_machine.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/jwt-authentik/role/{{ openbao_machine.name }}"
+      - "@/openbao/config/jwt-authentik-role-{{ openbao_machine.name }}.json"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_machine_role_current.rc != 0 or
+    openbao_machine_role.bound_audiences | default([]) != [openbao_authentik_m2m_client_id] or
+    (openbao_machine_role.bound_claims | default({})).get('sub', []) != [openbao_machine.sub] or
+    openbao_machine_role.user_claim | default('') != 'sub' or
+    openbao_machine_role.token_policies | default([]) != [openbao_machine.policy] or
+    openbao_machine_role.token_ttl | default(0) | int != openbao_authentik_m2m_token_ttl | default(900) | int or
+    openbao_machine_role.token_max_ttl | default(0) | int != openbao_authentik_m2m_token_max_ttl | default(3600) | int or
+    not (openbao_machine_role.token_no_default_policy | default(false))
+  changed_when: true
+  no_log: true

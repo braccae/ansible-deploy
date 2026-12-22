@@ -1,0 +1,13 @@
+{
+  "role_type": "oidc",
+  "user_claim": {{ openbao_oidc_user_claim | to_json }},
+  "oidc_scopes": {{ openbao_oidc_scopes | to_json }},
+  "bound_claims": {
+    "groups": {{ [openbao_group.name] | to_json }}
+  },
+  "allowed_redirect_uris": {{ openbao_oidc_allowed_redirect_uris | to_json }},
+  "token_policies": {{ [openbao_group.policy] | to_json }},
+  "token_ttl": {{ openbao_oidc_token_ttl | default(900) | int }},
+  "token_max_ttl": {{ openbao_oidc_token_max_ttl | default(3600) | int }},
+  "token_no_default_policy": true
+}
