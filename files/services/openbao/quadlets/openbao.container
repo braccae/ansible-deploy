@@ -24,6 +24,10 @@ Environment=BAO_CACERT={{ openbao_tls_ca_file | default('/openbao/config/tls/ca.
 # read-only, so the entrypoint's chown attempts are noise.
 Environment=SKIP_CHOWN=1
 Volume={{ openbao_server_root }}/config:/openbao/config:z,ro
+{% if openbao_plugins | default([]) | length > 0 %}
+# External plugins are downloaded from their OCI images into this writable dir.
+Volume={{ openbao_server_root }}/plugins:/openbao-plugins:z
+{% endif %}
 {% if (openbao_storage_backend | default('postgresql')) == 'raft' %}
 # Raft keeps its encrypted barrier and log in the data directory, and its
 # snapshots are written here by a borgmatic hook and then archived.

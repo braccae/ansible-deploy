@@ -1,0 +1,130 @@
+---
+# RADIUS logins through Authentik's RADIUS outpost.
+#
+# Gated by openbao_authentik_radius_configure and needs openbao_token (root or
+# sudo on the auth mount). OpenBao 2.7 does not ship RADIUS built in: the
+# `radius` auth plugin is pulled as a pinned OCI artifact by the declarative
+# plugin stanzas in config/server.hcl.
+#
+# RADIUS carries no group information, so users are mapped explicitly (one
+# entry per service account plus the current members of Authentik's `admin`
+# group). The shared secret is never a repo value: set
+# openbao_authentik_radius_secret in vaulted vars or export
+# OPENBAO_AUTHENTIK_RADIUS_SECRET. It is written over stdin, not argv.
+- name: Resolve the RADIUS shared secret (vaulted var or environment)
+  ansible.builtin.set_fact:
+    openbao_radius_shared_secret: >-
+      {{ openbao_authentik_radius_secret
+         | default(lookup('env', 'OPENBAO_AUTHENTIK_RADIUS_SECRET'), true) }}
+  no_log: true
+
+- name: Require the Authentik RADIUS settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_authentik_radius_host | default('') | length > 0
+      - openbao_authentik_radius_port | default(0) | int > 0
+      - openbao_radius_shared_secret | default('') | length > 0
+      - openbao_authentik_radius_users | default([]) | length > 0
+    fail_msg: >-
+      openbao_authentik_radius_configure needs openbao_token, the RADIUS host
+      and port, at least one entry in openbao_authentik_radius_users, and the
+      shared secret (vaulted openbao_authentik_radius_secret or the
+      OPENBAO_AUTHENTIK_RADIUS_SECRET environment variable).
+    quiet: true
+  no_log: true
+
+- name: Read the auth methods
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_radius_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the RADIUS auth method
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, enable, radius]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'radius/' not in (openbao_radius_auth_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the RADIUS auth configuration
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -format=json, auth/radius/config]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_radius_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current RADIUS auth configuration
+  ansible.builtin.set_fact:
+    openbao_radius_config_current: >-
+      {{ ((openbao_radius_config.stdout | from_json).data)
+         if openbao_radius_config.rc == 0 else {} }}
+
+# The shared secret is not readable back, so the config is rewritten when a
+# non-secret field differs or the owner forces it after rotating the secret.
+- name: Configure the RADIUS auth method for Authentik
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - auth/radius/config
+      - "host={{ openbao_authentik_radius_host }}"
+      - "port={{ openbao_authentik_radius_port }}"
+      - "secret=-"
+      - "nas_identifier={{ openbao_authentik_radius_nas_identifier }}"
+      - "token_ttl={{ openbao_authentik_radius_token_ttl | default(900) }}"
+      - "token_max_ttl={{ openbao_authentik_radius_token_max_ttl | default(3600) }}"
+      - "token_no_default_policy=true"
+      - "unregistered_user_policies="
+    stdin: "{{ openbao_radius_shared_secret }}"
+    # OpenBao's CLI takes `key=-` verbatim; a trailing newline would become part
+    # of the shared secret and Authentik would reject the request.
+    stdin_add_newline: false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_radius_config.rc != 0 or
+    openbao_radius_config_current.host | default('') != openbao_authentik_radius_host or
+    openbao_radius_config_current.port | default(0) | int != openbao_authentik_radius_port | int or
+    openbao_radius_config_current.nas_identifier | default('') != openbao_authentik_radius_nas_identifier or
+    openbao_radius_config_current.token_ttl | default(0) | int != openbao_authentik_radius_token_ttl | default(900) | int or
+    openbao_radius_config_current.token_max_ttl | default(0) | int != openbao_authentik_radius_token_max_ttl | default(3600) | int or
+    not (openbao_radius_config_current.token_no_default_policy | default(false)) or
+    (openbao_radius_config_current.unregistered_user_policies | default([])) | length > 0 or
+    openbao_authentik_radius_config_force | default(false) | bool
+  changed_when: true
+  no_log: true
+
+- name: Configure each Authentik RADIUS user mapping
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-radius-user.yaml
+  loop: "{{ openbao_authentik_radius_users }}"
+  loop_control:
+    loop_var: openbao_radius_user
+    label: "{{ openbao_radius_user.name }}"
