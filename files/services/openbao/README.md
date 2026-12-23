@@ -506,10 +506,12 @@ actually reads.
 
 ### Status
 
-Repo side is implemented (gated off by default). Applying on the-freezer and
-creating the Authentik providers is pending the owner: Authentik API access is
-not available from the automation host, and the OpenBao root token is needed
-for the auth mounts.
+Repo side is implemented (PR #9) and every new section is gated off by
+default. The owner decided on 2026-12-23 to skip the live apply for now: the
+OpenBao root token is offline, and no Authentik admin API token is available.
+What is left for the owner: create the Authentik provider and application
+(steps above), supply the client IDs and the OIDC client secret, and apply
+with the command above once an OpenBao token is available.
 
 ## Unseal: TPM-backed static seal
 
