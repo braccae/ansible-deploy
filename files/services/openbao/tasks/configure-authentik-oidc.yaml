@@ -9,6 +9,13 @@
 # The client secret is never a repo value: set
 # openbao_authentik_oidc_client_secret in vaulted vars or export
 # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET. It is written over stdin, not argv.
+- name: Resolve the OIDC client secret (vaulted var or environment)
+  ansible.builtin.set_fact:
+    openbao_oidc_client_secret: >-
+      {{ openbao_authentik_oidc_client_secret
+         | default(lookup('env', 'OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET'), true) }}
+  no_log: true
+
 - name: Require the Authentik OIDC settings
   ansible.builtin.assert:
     that:
@@ -16,7 +23,7 @@
       - openbao_token | length > 0
       - openbao_authentik_oidc_discovery_url | default('') | length > 0
       - openbao_authentik_oidc_client_id | default('') | length > 0
-      - openbao_authentik_oidc_client_secret | default('') | length > 0
+      - openbao_oidc_client_secret | default('') | length > 0
       - openbao_authentik_groups | default([]) | length > 0
     fail_msg: >-
       openbao_authentik_oidc_configure needs openbao_token,
@@ -78,7 +85,7 @@
     stdin: |
       oidc_discovery_url={{ openbao_authentik_oidc_discovery_url }}
       oidc_client_id={{ openbao_authentik_oidc_client_id }}
-      oidc_client_secret={{ openbao_authentik_oidc_client_secret }}
+      oidc_client_secret={{ openbao_oidc_client_secret }}
       default_role={{ openbao_authentik_oidc_default_role }}
   become: true
   become_user: "{{ openbao_user | default('vault') }}"

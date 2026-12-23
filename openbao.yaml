@@ -100,12 +100,11 @@
     # and each Authentik group maps to one OpenBao policy. Client IDs are not
     # secret; the client secret is never a repo value: set
     # openbao_authentik_oidc_client_secret in vaulted vars or export
-    # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET.
+    # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET (the task reads both).
     openbao_authentik_url: https://auth.homelabb.cc
     openbao_authentik_oidc_configure: false
     openbao_authentik_oidc_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao/"
     openbao_authentik_oidc_client_id: ""
-    openbao_authentik_oidc_client_secret: "{{ lookup('env', 'OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET') }}"
     # Least privilege by default; a user in several groups can pick another
     # role in the OpenBao UI.
     openbao_authentik_oidc_default_role: openbao-readers
