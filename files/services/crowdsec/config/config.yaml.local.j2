@@ -1,0 +1,12 @@
+# Local CrowdSec overrides, merged over /etc/crowdsec/config.yaml.
+# See https://docs.crowdsec.net/docs/configuration/crowdsec_configuration/
+api:
+  server:
+    listen_uri: "{{ crowdsec_lapi_listen_uri }}"
+    # The bootc image ships shared Central API credentials that the CAPI
+    # rejects with HTTP 403, and a CAPI login failure is fatal to LAPI
+    # startup. Empty the path so the CAPI manager is not loaded at all; the
+    # local API, agent and bouncers keep working. Restore a real per-host
+    # registration (cscli capi register) if central blocklists are wanted.
+    online_client:
+      credentials_path: ""

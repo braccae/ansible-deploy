@@ -35,6 +35,16 @@
     group: root
     mode: '0644'
   loop: "{{ proxy_quadlets }}"
+  register: proxy_quadlet_templates
+
+# When CrowdSec is native on the host, a leftover crowdsec.container quadlet
+# would generate a crowdsec.service that shadows the RPM unit. Remove it so
+# the daemon-reload below drops the generated unit.
+- name: Remove the CrowdSec proxy Quadlet when CrowdSec is not in the proxy
+  when: not (proxy_crowdsec | default(true))
+  ansible.builtin.file:
+    path: /etc/containers/systemd/proxy/crowdsec.container
+    state: absent
 
 - name: Create Caddy Folders
   become: true
@@ -111,7 +121,7 @@
     skip_existing: false
 
 - name: Add Secret - crowdsec api key
-  when: proxy_crowdsec | default(true)
+  when: caddy is defined and caddy.secrets.CROWDSEC_API_KEY is defined
   become: true
   containers.podman.podman_secret:
     name: crowdsec_api_key
@@ -184,3 +194,16 @@
     daemon_reload: true
     name: "{{ 'proxy-pod.service' if proxy_caddy_in_pod | default(true) else 'caddy.service' }}"
     state: "started"
+  register: proxy_start
+
+# `state: started` does not apply changed quadlet content to an already
+# running pod, so restart it once when the units changed.
+- name: Restart proxy after Quadlet changes
+  become: true
+  when:
+    - proxy_quadlet_templates is changed
+    - not proxy_start is changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: "{{ 'proxy-pod.service' if proxy_caddy_in_pod | default(true) else 'caddy.service' }}"
+    state: restarted

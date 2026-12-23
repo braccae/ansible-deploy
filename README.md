@@ -27,6 +27,9 @@ The following services are deployed by this project:
     The rootful proxy layouts on the-freezer (pod), chuck (pod) and
     likes-it-cold (standalone Caddy) are **transitional** and stay modelled
     until they are retired - they are not the target state.
+*   **CrowdSec**: Native security engine + nftables firewall bouncer on the
+    bootc hosts (`crowdsec.yaml`); chuck keeps the container engine. See
+    `files/services/crowdsec/README.md` for the hub-seeding workaround.
 *   **Searx-ng**: A privacy-respecting, hackable metasearch engine.
 *   **Technitium**: DNS server.
 *   **Trilium Next**: Notes.

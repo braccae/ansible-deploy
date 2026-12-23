@@ -1,8 +1,0 @@
----
-# Crowdsec for the rootful proxy pod (the pod itself is deployed by
-# install.yaml).
-- name: Install Crowdsec
-  vars:
-    proxy_crowdsec: true
-    proxy_cf_tunnel: false
-  ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml

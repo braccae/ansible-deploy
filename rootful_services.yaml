@@ -22,7 +22,10 @@
         proxy_caddy_in_pod: true
         proxy_pod_owns_volumes: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_caddy_resolv: "{{ ansible_hostname == 'the-freezer' }}"
-        proxy_crowdsec: true
+        # Only chuck runs the CrowdSec container engine. On the-freezer
+        # CrowdSec is native (crowdsec.yaml), so the proxy must not deploy a
+        # container that would shadow crowdsec.service.
+        proxy_crowdsec: "{{ ansible_hostname == 'chuck' }}"
         proxy_crowdsec_appdata: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_pod_dns: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_cf_tunnel: "{{ ansible_hostname == 'the-freezer' }}"

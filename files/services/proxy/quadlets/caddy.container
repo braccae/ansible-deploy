@@ -35,14 +35,17 @@ Volume=/etc/ssl/certs/tailscale:/data/tailscale:z
 Secret=admin_email,type=env,target=EMAIL
 Secret=caddy_cf_api_token,type=env,target=CF_API_TOKEN
 
-# crowdsec security engine
-# ExposeHostPort=8080
-# ExposeHostPort=6060
-# Environment='CROWDSEC_API_URL=http://localhost:8080'
-# Secret=crowdsec_api_key,type=env,target=CROWDSEC_API_KEY
-# Environment='CROWDSEC_TICKER_INTERVAL=15s'
-# Environment='CROWDSEC_APPSEC_URL=http://localhost:6060'
-# Environment='CROWDSEC_ENABLE_HARD_FAILS=False'
+# CrowdSec bouncer built into the Caddy image. The URLs and key come from
+# host_vars (caddy.vars / caddy.secrets); the bouncer talks to the local LAPI
+# (native on the-freezer, the container on chuck, 127.0.0.1:8082 on
+# likes-it-cold).
+{% if caddy is defined %}
+Environment=CROWDSEC_API_URL="{{ caddy.vars.CROWDSEC_API_URL }}"
+Environment=CROWDSEC_APPSEC_URL="{{ caddy.vars.CROWDSEC_APPSEC_URL }}"
+Environment=CROWDSEC_TICKER_INTERVAL="{{ caddy.vars.CROWDSEC_TICKER_INTERVAL }}"
+Environment=CROWDSEC_ENABLE_HARD_FAILS="{{ caddy.vars.CROWDSEC_ENABLE_HARD_FAILS }}"
+Secret=crowdsec_api_key,type=env,target=CROWDSEC_API_KEY
+{% endif %}
 
 
 # dev | staging | prod
