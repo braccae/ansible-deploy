@@ -79,14 +79,25 @@
 
 # The secret is not readable back, so the config is only rewritten when a
 # non-secret field differs or the owner forces it after rotating the secret.
+# OpenBao's CLI reads a value from stdin only per key (`key=-`); passing a
+# whole K=V document on stdin is not supported.
 - name: Configure the OIDC auth method for Authentik
   ansible.builtin.command:
-    argv: [podman, exec, -i, -e, BAO_TOKEN, openbao, bao, write, auth/oidc/config, -]
-    stdin: |
-      oidc_discovery_url={{ openbao_authentik_oidc_discovery_url }}
-      oidc_client_id={{ openbao_authentik_oidc_client_id }}
-      oidc_client_secret={{ openbao_oidc_client_secret }}
-      default_role={{ openbao_authentik_oidc_default_role }}
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - auth/oidc/config
+      - "oidc_discovery_url={{ openbao_authentik_oidc_discovery_url }}"
+      - "oidc_client_id={{ openbao_authentik_oidc_client_id }}"
+      - "default_role={{ openbao_authentik_oidc_default_role }}"
+      - "oidc_client_secret=-"
+    stdin: "{{ openbao_oidc_client_secret }}"
   become: true
   become_user: "{{ openbao_user | default('vault') }}"
   environment:
