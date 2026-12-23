@@ -8,9 +8,9 @@ Restart=always
 ExecStartPre=systemd-tmpfiles --create --prefix=/tmp/borgmatic
 
 [Container]
-# Hardened PostgreSQL 19 runtime image from braccae/databases (PG19 only).
-# Existing centraldb data is PostgreSQL 17: it cannot be started by this
-# image and needs a dump/restore into a new cluster first.
+# Hardened PostgreSQL 19 runtime image from braccae/databases. The cluster
+# was migrated from the old PG17 data directory by dump/restore; that
+# directory is kept aside (data.pg17-*), never reused.
 Image=ghcr.io/braccae/postgresql:hard
 # Image=docker.io/pgvector/pgvector:pg17
 AutoUpdate=registry
@@ -22,13 +22,14 @@ User=2500:2500
 Pod=central-db.pod
 # PublishPort=5432:5432
 
-Volume=/var/home/db/appdata/postgres/data:/var/lib/postgresql/data:z
+Volume=/var/home/db/appdata/postgres/data19:/var/lib/postgresql/data:z
 Volume=/run/postgres:/var/run/postgresql:z,rshared
 
-Environment=POSTGRES_USER=admin
-Secret=central_db_postgres_admin,type=env,target=POSTGRES_PASSWORD
+# The hardened entrypoint ignores POSTGRES_*: PG_PASSWORD seeds the first
+# initdb and PG_CONF_<GUC> passes server settings.
+Secret=central_db_postgres_admin,type=env,target=PG_PASSWORD
 
-HealthCmd=pg_isready -d postgres -U admin
+HealthCmd=pg_isready -d postgres -U postgres
 HealthStartupInterval=20s
 HealthInterval=30s
 HealthTimeout=3s

@@ -39,7 +39,7 @@
 - name: Create Appdata Folder - Postgres
   become: true
   ansible.builtin.file:
-    dest: /var/home/db/appdata/postgres/data
+    dest: /var/home/db/appdata/postgres/data19
     owner: db
     group: db
     mode: '0700'
@@ -81,6 +81,24 @@
     group: db
     mode: '755'
     state: directory
+
+# The hardened image's initdb only allows host connections from loopback.
+# Remote clients (apps on other hosts) authenticate with scram, as they did
+# with the old pgvector image. The file only exists once the cluster has been
+# initialized, so skip on a fresh host (the next run adds the rule).
+- name: Check for an initialized Postgres 19 data directory
+  become: true
+  ansible.builtin.stat:
+    path: /var/home/db/appdata/postgres/data19/PG_VERSION
+  register: central_db_pg19_data
+
+- name: Allow Postgres clients from other hosts
+  become: true
+  when: central_db_pg19_data.stat.exists
+  ansible.builtin.lineinfile:
+    path: /var/home/db/appdata/postgres/data19/pg_hba.conf
+    line: host all all all scram-sha-256
+    state: present
 
 - name: Add Podman Secret - Postgres
   become: true
