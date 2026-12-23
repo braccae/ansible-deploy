@@ -366,7 +366,8 @@ Owner decisions encoded here:
 
 ### OpenBao side
 
-Vars in `openbao.yaml` (all gated off by default):
+Vars in `openbao.yaml` (the Authentik identity switches are on; the other
+OpenBao sections keep their own gates):
 
 | Group | Var | Meaning |
 | --- | --- | --- |
@@ -406,18 +407,22 @@ Every role and policy is read back first and only written when a field
 differs, the same pattern as the Cloudflare Access clients, so a second run
 reports `changed=0`.
 
-Apply once the Authentik values exist:
+Apply (the client IDs are in `openbao.yaml`; the client secret is read from a
+0600 file outside the repo, never from the repo):
 
 ```sh
 cd /path/to/ansible-deploy
-export OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET='<client secret>'   # or vaulted var
+# never echo the secret; the task reads this env var
+export OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET="$(cat ~/.config/openbao/authentik-oidc-client-secret)"
 # openbao_token: from vaulted vars or -e; root/sudo on the auth mounts.
-ansible-playbook openbao.yaml --limit the-freezer \
+# Start at the Authentik task so the live server config (TLS listener) is not
+# re-rendered from this play's defaults; vault is uid 2802 on the-freezer.
+env -u ANSIBLE_VAULT_PASSWORD_FILE \
+  ansible-playbook openbao.yaml --limit the-freezer \
+  --start-at-task 'Configure Authentik OIDC authentication for people' \
   -e openbao_token='<token>' \
-  -e openbao_authentik_oidc_configure=true \
-  -e openbao_authentik_oidc_client_id='<client ID>' \
-  -e openbao_authentik_m2m_configure=true \
-  -e openbao_authentik_m2m_client_id='<M2M client ID>'
+  -e openbao_uid=2802 \
+  -e openbao_sshd_ca_enabled=false
 ```
 
 Read back (never prints a secret):
@@ -430,51 +435,38 @@ podman exec -e BAO_TOKEN openbao bao read auth/jwt-authentik/config
 podman exec -e BAO_TOKEN openbao bao read auth/jwt-authentik/role/ci-runner
 ```
 
-### Authentik setup (owner steps)
+### Authentik objects (created 2026-12-23)
 
-Do this once in the Authentik admin UI at `https://auth.homelabb.cc`. Field
-values are exactly what OpenBao expects; copy generated IDs into the vars
-above.
+The owner supplied a temporary admin API token, so the objects were created
+through the Authentik REST API (Authentik 2026.8.7 at
+`https://auth.homelabb.cc`) instead of the UI. Every object was looked up by
+name before creating, so the same calls are idempotent.
 
-1. **Groups** (`Directory -> Groups -> Create`): create `openbao-admins`,
-   `openbao-operators`, `openbao-readers` (or your own names) and add the
-   people to them. Each name becomes an OpenBao OIDC role.
-2. **`groups` scope mapping** (`Customization -> Property Mappings -> Create ->
-   Scope Mapping`): name `OpenBao groups`, scope name `groups`, expression
-   ```python
-   return {"groups": [group.name for group in request.user.ak_groups.all()]}
-   ```
-   (on Authentik 2026.2+ use `request.user.groups.all()`; the default
-   `profile` mapping already returns `groups`, and duplicate group names are
-   merged, so this mapping is optional but keeps the `groups` scope explicit.)
-3. **Human OIDC provider** (`Applications -> Providers -> Create ->
-   OAuth2/OpenID Provider`):
-   * Name `OpenBao`, authorization flow `default-provider-authorization-explicit-consent`
-   * Client type **Confidential**; copy the generated **Client ID**
-   * Redirect URIs (exact):
-     `https://openbao.homelabb.cc/ui/vault/auth/oidc/oidc/callback` and
-     `http://localhost:8250/oidc/callback`
-   * Signing key: the certificate keypair (e.g. `authentik Self-signed Certificate`)
-   * Scopes: `openid`, `email`, `profile`, `groups` (the mapping above)
-   * Create an application named `OpenBao`, slug **`openbao`**, bound to this provider.
-   * Copy the client secret to `openbao_authentik_oidc_client_secret` (vaulted
-     or the environment, never the repo).
-4. **M2M provider** (`Applications -> Providers -> Create -> OAuth2/OpenID
-   Provider`):
-   * Name `OpenBao M2M`, client type Confidential, copy the **Client ID**
-   * Grant types: enable **Client credentials**
-   * Signing key: the same certificate keypair
-   * Advanced settings -> Subject mode: **Based on the User's username**
-     (`sub_mode: user_username`)
-   * Scopes: `openid`, `profile` (profile carries `groups`)
-   * Create an application named `OpenBao M2M`, slug **`openbao-m2m`**, bound
-     to this provider.
-5. **Service account** (`Directory -> Users -> Create Service Account`, or
-   `New Service Account` depending on the version): one per machine client,
-   e.g. username `openbao-ci`. Authentik shows its app password once - store
-   it with the client, never here. If the application has policy bindings,
-   also bind the service account's group to it.
-6. Fill in the client IDs in `openbao.yaml` (or `-e`) and apply as above.
+| Object | Kind | Name / slug | Identifier |
+| --- | --- | --- | --- |
+| Human OIDC provider | OAuth2/OpenID, confidential | `Provider for Openbao` | pk 20, client ID `198eFj2h0WblAZ1qbxJaqxTHk5WJJDlplWIxVKye` |
+| Human application | Application | `Openbao` / `openbao` | pk `9a126855-1ecd-4bfc-99fb-363695554701` |
+| M2M provider | OAuth2/OpenID, confidential | `OpenBao M2M` | pk 21, client ID `TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W` |
+| M2M application | Application | `OpenBao M2M` / `openbao-m2m` | pk `3c8739e3-a332-42a2-b394-0dc287f48757` |
+| Machine identity | Service account | `openbao-ci` | user pk 17 |
+| Authorization groups | Groups | `openbao-admins`, `openbao-operators`, `openbao-readers` | one OIDC role each |
+| `groups` scope | Scope mapping | `OpenBao groups` | pk `d87b52f9-9d6d-48b2-8a05-0ccdadc07d04` |
+
+Provider settings: signing key `authentik Self-signed Certificate`; the human
+provider has the two redirect URIs above, `authorization_code` +
+`refresh_token` grants, and the `openid`, `profile`, `email` and `groups`
+mappings; the M2M provider has only the `client_credentials` grant,
+`sub_mode: user_username`, and the `openid` + `profile` mappings. The groups
+mapping expression is
+`return {"groups": [group.name for group in request.user.groups.all()]}`.
+
+Remaining owner-only steps:
+
+1. Add people to the `openbao-*` groups. Membership is what selects the
+   OpenBao policy after login, and the group names must match
+   `openbao_authentik_groups`.
+2. Keep the app password safe and decide when to rotate it: the service
+   account token Authentik issued has its default 360-day expiry.
 
 ### M2M token flow
 
@@ -504,14 +496,37 @@ The role's policy starts with token self-lookup and self-renew only; add
 narrow `paths` to the `openbao_authentik_m2m_clients` entry for what the client
 actually reads.
 
+Verified on the-freezer on 2026-12-23: the `client_credentials` JWT for
+`openbao-ci` carries `iss=https://auth.homelabb.cc/application/o/openbao-m2m/`,
+`aud=TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W` (the M2M client ID) and
+`sub=openbao-ci`; `auth/jwt-authentik/login role=ci-runner` returned a
+renewable 900 s token with policy `openbao-authentik-ci`, and `token renew`
+plus `auth/token/lookup-self` succeeded with it. Human OIDC login cannot be
+exercised headless; its config, three roles and their policies were verified
+by read-back instead.
+
+### Secret locations
+
+Neither secret is in the repo:
+
+| Secret | Path on the operator machine (0600) |
+| --- | --- |
+| Authentik OIDC client secret | `~/.config/openbao/authentik-oidc-client-secret` |
+| `openbao-ci` service-account app password | `~/.config/openbao/authentik-app-password` |
+
+No ansible vault password is available on that machine, so they are plain 0600
+files outside the repo, read into the environment for a run and never printed.
+The temporary OpenBao root token (`/root/.openbao-token`) and Authentik admin
+token (`/root/.authentik-token`) are the owner's to revoke.
+
 ### Status
 
-Repo side is implemented (PR #9) and every new section is gated off by
-default. The owner decided on 2026-12-23 to skip the live apply for now: the
-OpenBao root token is offline, and no Authentik admin API token is available.
-What is left for the owner: create the Authentik provider and application
-(steps above), supply the client IDs and the OIDC client secret, and apply
-with the command above once an OpenBao token is available.
+Live on the-freezer as of 2026-12-23. Authentik has the OpenBao OIDC
+provider/application and the M2M provider/application/service account; OpenBao
+has `oidc/` (three group roles) and `jwt-authentik/` (role `ci-runner`)
+configured, and a second play run reported `changed=0`. Remaining: the owner
+merges the repo change, adds people to the `openbao-*` groups, and retires the
+temporary tokens.
 
 ## Unseal: TPM-backed static seal
 

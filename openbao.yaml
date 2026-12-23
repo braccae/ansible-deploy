@@ -93,18 +93,20 @@
     # Seconds: 15 minutes and 1 hour.
     openbao_external_token_ttl: 900
     openbao_external_token_max_ttl: 3600
-    # Authentik identity. Both halves are gated off until the Authentik
-    # applications exist and their client IDs are filled in (README.md).
+    # Authentik identity. The Authentik applications exist (created
+    # 2026-12-23 via the admin API), so both halves are enabled.
     #
     # People log in with OIDC. The username claim is bound, never the email,
     # and each Authentik group maps to one OpenBao policy. Client IDs are not
     # secret; the client secret is never a repo value: set
-    # openbao_authentik_oidc_client_secret in vaulted vars or export
-    # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET (the task reads both).
+    # openbao_authentik_oidc_client_secret in vaulted vars, export
+    # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET, or read the 0600 file
+    # ~/.config/openbao/authentik-oidc-client-secret on the operator machine
+    # (README.md).
     openbao_authentik_url: https://auth.homelabb.cc
-    openbao_authentik_oidc_configure: false
+    openbao_authentik_oidc_configure: true
     openbao_authentik_oidc_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao/"
-    openbao_authentik_oidc_client_id: ""
+    openbao_authentik_oidc_client_id: 198eFj2h0WblAZ1qbxJaqxTHk5WJJDlplWIxVKye
     # Least privilege by default; a user in several groups can pick another
     # role in the OpenBao UI.
     openbao_authentik_oidc_default_role: openbao-readers
@@ -138,10 +140,10 @@
     # JWT mount, not the Cloudflare Access one. sub is the service account
     # username because the Authentik provider uses subject mode "username";
     # the app password is the client's credential and is never stored here.
-    openbao_authentik_m2m_configure: false
+    openbao_authentik_m2m_configure: true
     openbao_authentik_m2m_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
     openbao_authentik_m2m_bound_issuer: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
-    openbao_authentik_m2m_client_id: ""
+    openbao_authentik_m2m_client_id: TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W
     # Seconds: 15 minutes and 1 hour.
     openbao_authentik_m2m_token_ttl: 900
     openbao_authentik_m2m_token_max_ttl: 3600
