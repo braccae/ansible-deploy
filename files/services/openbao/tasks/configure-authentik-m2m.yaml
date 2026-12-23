@@ -1,0 +1,105 @@
+---
+# Machine access for Authentik service accounts through a dedicated JWT auth
+# mount (jwt-authentik). Authentik's OAuth2 client_credentials grant returns a
+# signed JWT; this mount validates it against Authentik's discovery document,
+# pins the issuer and writes one role per machine client bound to the provider
+# client ID (aud) and the service account (sub).
+#
+# A separate mount from the Cloudflare Access JWT method: the two have
+# different issuers and JWKS endpoints, so sharing a mount would let a token
+# from one issuer be validated against the other's configuration.
+#
+# Gated by openbao_authentik_m2m_configure and needs openbao_token (root or
+# sudo on the auth mount). No secret is stored here: the service account's app
+# password is used by the client against Authentik, never by OpenBao.
+- name: Require the Authentik M2M settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_authentik_m2m_discovery_url | default('') | length > 0
+      - openbao_authentik_m2m_bound_issuer | default('') | length > 0
+      - openbao_authentik_m2m_client_id | default('') | length > 0
+      - openbao_authentik_m2m_clients | default([]) | length > 0
+    fail_msg: >-
+      openbao_authentik_m2m_configure needs openbao_token,
+      openbao_authentik_m2m_discovery_url, openbao_authentik_m2m_bound_issuer,
+      openbao_authentik_m2m_client_id and at least one entry in
+      openbao_authentik_m2m_clients.
+    quiet: true
+  no_log: true
+
+- name: Read the auth methods
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_m2m_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the Authentik JWT auth method
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, enable, -path=jwt-authentik, jwt]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'jwt-authentik/' not in (openbao_m2m_auth_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the Authentik JWT auth configuration
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -format=json, auth/jwt-authentik/config]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_m2m_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current Authentik JWT auth configuration
+  ansible.builtin.set_fact:
+    openbao_m2m_config_current: >-
+      {{ ((openbao_m2m_config.stdout | from_json).data)
+         if openbao_m2m_config.rc == 0 else {} }}
+
+- name: Point the Authentik JWT auth method at its discovery document
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - auth/jwt-authentik/config
+      - "oidc_discovery_url={{ openbao_authentik_m2m_discovery_url }}"
+      - "bound_issuer={{ openbao_authentik_m2m_bound_issuer }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_m2m_config.rc != 0 or
+    openbao_m2m_config_current.oidc_discovery_url | default('') != openbao_authentik_m2m_discovery_url or
+    openbao_m2m_config_current.bound_issuer | default('') != openbao_authentik_m2m_bound_issuer
+  changed_when: true
+  no_log: true
+
+- name: Configure each Authentik service account client
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-machine.yaml
+  loop: "{{ openbao_authentik_m2m_clients }}"
+  loop_control:
+    loop_var: openbao_machine
+    label: "{{ openbao_machine.name }}"

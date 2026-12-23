@@ -12,6 +12,8 @@
 #   openbao_sshd_reload              also reload sshd (flip it live)
 #   openbao_ssh_configure            configure the SSH secrets engine (needs a token)
 #   openbao_external_access_configure configure JWT auth for Cloudflare Access
+#   openbao_authentik_oidc_configure configure OIDC auth for people (Authentik)
+#   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
 #   openbao_backup_enabled           install the Raft snapshot -> Borg config
 #
 # Secrets are never playbook variable values: the seal key is a root-only file
@@ -91,6 +93,62 @@
     # Seconds: 15 minutes and 1 hour.
     openbao_external_token_ttl: 900
     openbao_external_token_max_ttl: 3600
+    # Authentik identity. Both halves are gated off until the Authentik
+    # applications exist and their client IDs are filled in (README.md).
+    #
+    # People log in with OIDC. The username claim is bound, never the email,
+    # and each Authentik group maps to one OpenBao policy. Client IDs are not
+    # secret; the client secret is never a repo value: set
+    # openbao_authentik_oidc_client_secret in vaulted vars or export
+    # OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET (the task reads both).
+    openbao_authentik_url: https://auth.homelabb.cc
+    openbao_authentik_oidc_configure: false
+    openbao_authentik_oidc_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao/"
+    openbao_authentik_oidc_client_id: ""
+    # Least privilege by default; a user in several groups can pick another
+    # role in the OpenBao UI.
+    openbao_authentik_oidc_default_role: openbao-readers
+    # Set true once to rewrite the config after rotating the client secret
+    # (the secret cannot be read back, so it is not part of the diff).
+    openbao_authentik_oidc_config_force: false
+    openbao_oidc_user_claim: preferred_username
+    openbao_oidc_scopes:
+      - openid
+      - profile
+      - email
+      - groups
+    openbao_oidc_allowed_redirect_uris:
+      - https://openbao.homelabb.cc/ui/vault/auth/oidc/oidc/callback
+      - http://localhost:8250/oidc/callback
+    # Seconds: 15 minutes and 1 hour.
+    openbao_oidc_token_ttl: 900
+    openbao_oidc_token_max_ttl: 3600
+    # Authentik group -> OpenBao policy (the OIDC role is named after the
+    # group). Adding a group later is one entry; optional "paths" entries are
+    # rendered into its policy.
+    openbao_authentik_groups:
+      - name: openbao-admins
+        policy: openbao-authentik-admins
+      - name: openbao-operators
+        policy: openbao-authentik-operators
+      - name: openbao-readers
+        policy: openbao-authentik-readers
+    # Machines: Authentik service accounts use the OAuth2 client_credentials
+    # grant (username + app password). They authenticate against a separate
+    # JWT mount, not the Cloudflare Access one. sub is the service account
+    # username because the Authentik provider uses subject mode "username";
+    # the app password is the client's credential and is never stored here.
+    openbao_authentik_m2m_configure: false
+    openbao_authentik_m2m_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
+    openbao_authentik_m2m_bound_issuer: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
+    openbao_authentik_m2m_client_id: ""
+    # Seconds: 15 minutes and 1 hour.
+    openbao_authentik_m2m_token_ttl: 900
+    openbao_authentik_m2m_token_max_ttl: 3600
+    openbao_authentik_m2m_clients:
+      - name: ci-runner
+        sub: openbao-ci
+        policy: openbao-authentik-ci
     # Cloudflare WARP owns an nftables table that drops traffic between WARP
     # peers. A peer host (chuck, 10.16.0.174) reaches this TLS listener over
     # the LAN, so keep a port-only exception plus a symmetric reply route
@@ -128,6 +186,14 @@
     - name: Configure external (Cloudflare Access) JWT authentication
       when: openbao_external_access_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-external-access.yaml
+
+    - name: Configure Authentik OIDC authentication for people
+      when: openbao_authentik_oidc_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-oidc.yaml
+
+    - name: Configure Authentik JWT authentication for service accounts
+      when: openbao_authentik_m2m_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-m2m.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus ping: ping gets no baseline, only the agent.

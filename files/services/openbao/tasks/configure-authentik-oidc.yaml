@@ -1,0 +1,109 @@
+---
+# Human logins through Authentik's OIDC provider.
+#
+# Gated by openbao_authentik_oidc_configure and needs openbao_token (root or
+# sudo on the auth mount). The username claim (preferred_username) is bound,
+# never the email, and authorization is by Authentik group: one OIDC role and
+# policy per entry in openbao_authentik_groups.
+#
+# The client secret is never a repo value: set
+# openbao_authentik_oidc_client_secret in vaulted vars or export
+# OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET. It is written over stdin, not argv.
+- name: Resolve the OIDC client secret (vaulted var or environment)
+  ansible.builtin.set_fact:
+    openbao_oidc_client_secret: >-
+      {{ openbao_authentik_oidc_client_secret
+         | default(lookup('env', 'OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET'), true) }}
+  no_log: true
+
+- name: Require the Authentik OIDC settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_authentik_oidc_discovery_url | default('') | length > 0
+      - openbao_authentik_oidc_client_id | default('') | length > 0
+      - openbao_oidc_client_secret | default('') | length > 0
+      - openbao_authentik_groups | default([]) | length > 0
+    fail_msg: >-
+      openbao_authentik_oidc_configure needs openbao_token,
+      openbao_authentik_oidc_discovery_url, openbao_authentik_oidc_client_id,
+      the client secret (vaulted openbao_authentik_oidc_client_secret or the
+      OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET environment variable) and at least
+      one entry in openbao_authentik_groups.
+    quiet: true
+  no_log: true
+
+- name: Read the auth methods
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_oidc_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the OIDC auth method
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, enable, oidc]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'oidc/' not in (openbao_oidc_auth_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the OIDC auth configuration
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -format=json, auth/oidc/config]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_oidc_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current OIDC auth configuration
+  ansible.builtin.set_fact:
+    openbao_oidc_config_current: >-
+      {{ ((openbao_oidc_config.stdout | from_json).data)
+         if openbao_oidc_config.rc == 0 else {} }}
+
+# The secret is not readable back, so the config is only rewritten when a
+# non-secret field differs or the owner forces it after rotating the secret.
+- name: Configure the OIDC auth method for Authentik
+  ansible.builtin.command:
+    argv: [podman, exec, -i, -e, BAO_TOKEN, openbao, bao, write, auth/oidc/config, -]
+    stdin: |
+      oidc_discovery_url={{ openbao_authentik_oidc_discovery_url }}
+      oidc_client_id={{ openbao_authentik_oidc_client_id }}
+      oidc_client_secret={{ openbao_oidc_client_secret }}
+      default_role={{ openbao_authentik_oidc_default_role }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_oidc_config.rc != 0 or
+    openbao_oidc_config_current.oidc_discovery_url | default('') != openbao_authentik_oidc_discovery_url or
+    openbao_oidc_config_current.oidc_client_id | default('') != openbao_authentik_oidc_client_id or
+    openbao_oidc_config_current.default_role | default('') != openbao_authentik_oidc_default_role or
+    openbao_authentik_oidc_config_force | default(false) | bool
+  changed_when: true
+  no_log: true
+
+- name: Configure each Authentik group
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-group.yaml
+  loop: "{{ openbao_authentik_groups }}"
+  loop_control:
+    loop_var: openbao_group
+    label: "{{ openbao_group.name }}"
