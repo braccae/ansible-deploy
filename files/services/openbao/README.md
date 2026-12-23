@@ -750,6 +750,8 @@ only to its own lowercase group, and has an app-password token:
   `token_max_ttl=3600`, `token_no_default_policy=true`. The bind password is
   read from `openbao_authentik_ldap_bind_password` or
   `OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD` and written over stdin.
+  `openbao_authentik_ldap_groupfilter` is tagged `!unsafe` in `openbao.yaml` so
+  Ansible does not try to evaluate the LDAP plugin's `{{.UserDN}}` placeholder.
 * Group mappings: `admin` -> `openbao-authentik-admin`; each service group
   `<name>` -> `openbao-authentik-<name>` (including `openbao-ldap`).
 * End-to-end verification for `ansible` (`auth/ldap/login/ansible` with its app
@@ -778,7 +780,9 @@ only to its own lowercase group, and has an app-password token:
   fallback privilege).
 * User mappings: each service account `<name>` -> `openbao-authentik-<name>`;
   plus the current members of Authentik's `admin` group,
-  `pants_the_person` and `Andrew`, -> `openbao-authentik-admin`. RADIUS carries
+  `pants_the_person` and `Andrew`, -> `openbao-authentik-admin`. The RADIUS
+  plugin lowercases storage keys, so `Andrew` is stored as
+  `auth/radius/users/andrew` and looked up case-insensitively. RADIUS carries
   no group information, so changes to `admin` membership must be mirrored in
   `openbao_authentik_radius_users`.
 * End-to-end verification for `ansible` (`auth/radius/login/ansible` with its
