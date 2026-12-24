@@ -14,6 +14,7 @@
 #   openbao_external_access_configure configure JWT auth for Cloudflare Access
 #   openbao_authentik_oidc_configure configure OIDC auth for people (Authentik)
 #   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
+#   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
 #   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
 #   openbao_plugins                   external auth plugin OCI images (ldap, radius)
@@ -75,6 +76,10 @@
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
     openbao_backup_enabled: false
     openbao_ssh_configure: false
+    # KV v2 mount "kv" plus the least-privilege policy used by the Caddy
+    # servers for Vault-backed certificate storage (files/services/proxy).
+    # The token itself is not created here (see README.md).
+    openbao_caddy_storage_configure: true
     # External auth plugins: OpenBao 2.7 ships neither LDAP nor RADIUS.
     # The declarative plugin stanza pulls each pinned OCI artifact into the
     # writable plugin directory on server start.
@@ -344,6 +349,10 @@
     - name: Configure Authentik JWT authentication for service accounts
       when: openbao_authentik_m2m_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-m2m.yaml
+
+    - name: Configure OpenBao KV storage for Caddy
+      when: openbao_caddy_storage_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-caddy-storage.yaml
 
     - name: Configure Authentik LDAP authentication
       when: openbao_authentik_ldap_configure | bool

@@ -1,0 +1,125 @@
+---
+# Native CrowdSec security engine + nftables firewall bouncer on the bootc
+# hosts that do not run the containerized engine:
+#   the-freezer, likes-it-cold, larry   (group crowdsec_agent)
+#
+# chuck is deliberately not managed here. It keeps the long-running CrowdSec
+# container from rootful_services.yaml, with the native firewall bouncer
+# talking to that container's LAPI.
+#
+# Hub content is seeded from a host that can still reach the CrowdSec CDN.
+# CloudFront in front of cdn-hub.crowdsec.net answers HTTP 403 for the home
+# WAN address, so `cscli hub update` fails on every host behind it while it
+# succeeds on chuck (OCI egress). The seed host's hub is copied before the
+# agent is configured; see files/services/crowdsec/README.md.
+#
+# Usage:
+#   ansible-playbook crowdsec.yaml --limit the-freezer
+#   ansible-playbook crowdsec.yaml
+- name: Native CrowdSec on the bootc hosts
+  hosts: crowdsec_agent
+  become: true
+  vars:
+    # chuck's CrowdSec runs in a container whose config (including the
+    # updated hub) lives under /var/appdata/crowdsec/config on the host.
+    crowdsec_hub_seed_host: chuck
+    crowdsec_hub_seed_config_dir: /var/appdata/crowdsec/config
+    crowdsec_hub_remote_archive: /tmp/crowdsec-hub.tar.gz
+    crowdsec_hub_local_archive: "{{ playbook_dir }}/scratch/crowdsec-hub.tar.gz"
+    # 8080 is taken on likes-it-cold (Nextcloud rootless pasta listener),
+    # 8081 by docker-proxy; the LAPI and its clients use 8082 there.
+    crowdsec_lapi_listen_uri: "{{ '127.0.0.1:8082' if inventory_hostname == 'likes-it-cold' else '127.0.0.1:8080' }}"
+    crowdsec_bouncer_name: host-firewall
+  handlers:
+    - name: Reload crowdsec
+      ansible.builtin.systemd_service:
+        name: crowdsec.service
+        state: reloaded
+
+    - name: Restart crowdsec
+      ansible.builtin.systemd_service:
+        name: crowdsec.service
+        state: restarted
+
+    - name: Restart crowdsec-firewall-bouncer
+      ansible.builtin.systemd_service:
+        name: crowdsec-firewall-bouncer.service
+        state: restarted
+  tasks:
+    - name: Ensure the controller scratch directory exists
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/scratch"
+        state: directory
+        mode: '0755'
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Inspect the seed hub index
+      ansible.builtin.stat:
+        path: "{{ crowdsec_hub_seed_config_dir }}/hub/.index.json"
+      delegate_to: "{{ crowdsec_hub_seed_host }}"
+      register: crowdsec_seed_hub_index
+
+    - name: Inspect the local hub index
+      ansible.builtin.stat:
+        path: /etc/crowdsec/hub/.index.json
+      register: crowdsec_local_hub_index
+
+    - name: Inspect a sentinel hub item locally
+      ansible.builtin.stat:
+        path: /etc/crowdsec/hub/parsers/s01-parse/crowdsecurity/sshd-logs.yaml
+      register: crowdsec_local_hub_sentinel
+
+    - name: Decide whether the hub needs to be seeded
+      ansible.builtin.set_fact:
+        crowdsec_hub_sync: >-
+          {{ not crowdsec_local_hub_index.stat.exists
+             or not crowdsec_local_hub_sentinel.stat.exists
+             or crowdsec_local_hub_index.stat.checksum != crowdsec_seed_hub_index.stat.checksum }}
+
+    - name: Archive the seed hub
+      ansible.builtin.command:
+        argv:
+          - tar
+          - czf
+          - "{{ crowdsec_hub_remote_archive }}"
+          - -C
+          - "{{ crowdsec_hub_seed_config_dir }}"
+          - hub
+      delegate_to: "{{ crowdsec_hub_seed_host }}"
+      when: crowdsec_hub_sync
+      changed_when: false
+
+    - name: Fetch the seed hub to the controller
+      ansible.builtin.fetch:
+        src: "{{ crowdsec_hub_remote_archive }}"
+        dest: "{{ crowdsec_hub_local_archive | dirname }}/"
+        flat: true
+      delegate_to: "{{ crowdsec_hub_seed_host }}"
+      when: crowdsec_hub_sync
+
+    - name: Copy the seed hub to the host
+      ansible.builtin.copy:
+        src: "{{ crowdsec_hub_local_archive }}"
+        dest: "{{ crowdsec_hub_remote_archive }}"
+        mode: '0600'
+      when: crowdsec_hub_sync
+
+    - name: Seed /etc/crowdsec/hub
+      ansible.builtin.unarchive:
+        src: "{{ crowdsec_hub_remote_archive }}"
+        dest: /etc/crowdsec
+        remote_src: true
+        owner: root
+        group: root
+      when: crowdsec_hub_sync
+
+    - name: Remove the hub archive from the host
+      ansible.builtin.file:
+        path: "{{ crowdsec_hub_remote_archive }}"
+        state: absent
+      when: crowdsec_hub_sync
+
+    - name: Install and configure the CrowdSec agent
+      ansible.builtin.include_tasks: files/services/crowdsec/tasks/install.yaml

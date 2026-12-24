@@ -12,6 +12,10 @@ LogDriver=journald
 {% if proxy_caddy_resolv | default(false) %}
 Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/resolv.conf:/etc/resolv.conf:ro,z
 {% endif %}
+# Repo-managed copy of the image's prod.Caddyfile with Caddyfile env syntax
+# ({$VAR}) fixed: the baked file uses {env.VAR}, which Caddy leaves literal in
+# global options. The image and its baked Caddyfiles are not modified.
+Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config/prod.Caddyfile:/etc/caddy/prod.Caddyfile:ro,z
 GroupAdd=190
 {% if proxy_caddy_in_pod | default(true) %}
 Pod=proxy.pod
@@ -35,21 +39,30 @@ Volume=/etc/ssl/certs/tailscale:/data/tailscale:z
 Secret=admin_email,type=env,target=EMAIL
 Secret=caddy_cf_api_token,type=env,target=CF_API_TOKEN
 
-# crowdsec security engine
-# ExposeHostPort=8080
-# ExposeHostPort=6060
-# Environment='CROWDSEC_API_URL=http://localhost:8080'
-# Secret=crowdsec_api_key,type=env,target=CROWDSEC_API_KEY
-# Environment='CROWDSEC_TICKER_INTERVAL=15s'
-# Environment='CROWDSEC_APPSEC_URL=http://localhost:6060'
-# Environment='CROWDSEC_ENABLE_HARD_FAILS=False'
+# CrowdSec bouncer built into the Caddy image. The URLs and key come from
+# host_vars (caddy.vars / caddy.secrets); the bouncer talks to the local LAPI
+# (native on the-freezer, the container on chuck, 127.0.0.1:8082 on
+# likes-it-cold).
+{% if caddy is defined %}
+Environment=CROWDSEC_API_URL="{{ caddy.vars.CROWDSEC_API_URL }}"
+Environment=CROWDSEC_APPSEC_URL="{{ caddy.vars.CROWDSEC_APPSEC_URL }}"
+Environment=CROWDSEC_TICKER_INTERVAL="{{ caddy.vars.CROWDSEC_TICKER_INTERVAL }}"
+Environment=CROWDSEC_ENABLE_HARD_FAILS="{{ caddy.vars.CROWDSEC_ENABLE_HARD_FAILS }}"
+Secret=crowdsec_api_key,type=env,target=CROWDSEC_API_KEY
+{% endif %}
 
 
-# dev | staging | prod
-Environment=MODE=dev
-# # Prod
-# Environment=VAULT_ADDR=
-# Secret=vault_token[,type=file,target=/var/run/secrets/kubernetes.io/vault_token]
+# The image runs `caddy run --config /etc/caddy/$MODE.Caddyfile`. Prod mode
+# uses the repo-managed prod.Caddyfile (same layout as the baked one) with
+# Vault-backed certificate storage under kv/caddy and the active CrowdSec
+# bouncer block.
+Environment=MODE={{ proxy_caddy_mode | default('prod') }}
+Environment=VAULT_ADDR="{{ proxy_openbao_addr | default('https://10.8.10.237:8200') }}"
+Environment=VAULT_CACERT="{{ proxy_openbao_ca_path | default('/config/openbao-ca.pem') }}"
+# Podman 6 rejects type=file; type=mount (also the default) mounts the rootful
+# Podman secret as a root-owned 0444 file, readable by uid 2600:2600. Caddy's
+# Vault storage reads this token file and reloads it when it changes.
+Secret=vault_token,type=mount,target=/var/run/secrets/kubernetes.io/vault_token
 # # Staging
 # Environment=S3_HOST=
 # Environment=S3_BUCKET=

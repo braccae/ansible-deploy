@@ -2,12 +2,44 @@
 # Transitional: standalone Caddy on likes-it-cold, kept until the proxy is
 # consolidated onto caddy-public.
 # Caddy on a host where the proxy runs standalone (Network=host, /var/appdata).
+#
+# The legacy standalone units lived directly in /etc/containers/systemd/; the
+# shared install.yaml now owns /etc/containers/systemd/proxy/. Remove the old
+# files so systemd does not see two units with the same name. The pre-existing
+# cloudflared unit on likes-it-cold is left untouched and keeps using the new
+# proxy.pod unit.
+- name: Remove the legacy standalone Caddy Quadlet
+  become: true
+  ansible.builtin.file:
+    path: /etc/containers/systemd/caddy.container
+    state: absent
+  register: proxy_legacy_caddy_quadlet
+
+- name: Remove the legacy standalone proxy pod Quadlet
+  become: true
+  ansible.builtin.file:
+    path: /etc/containers/systemd/proxy.pod
+    state: absent
+  register: proxy_legacy_pod_quadlet
+
+- name: Reload systemd after removing legacy standalone Quadlets
+  become: true
+  when: proxy_legacy_caddy_quadlet is changed or proxy_legacy_pod_quadlet is changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
 - name: Install Caddy proxy
   vars:
     proxy_appdata_root: /var/appdata
     proxy_caddy_in_pod: false
     proxy_pod_owns_volumes: false
     proxy_crowdsec: false
-    proxy_cf_tunnel: true
+    # likes-it-cold's existing cloudflared unit is outside this role; keep the
+    # tunnel off so the play does not require the undefined cloudflare secret
+    # or deploy a second tunnel.
+    proxy_cf_tunnel: false
     proxy_caddyfile_dropins: true
+    proxy_caddy_mode: prod
+    proxy_openbao_addr: https://10.8.10.237:8200
+    proxy_openbao_ca_path: /config/openbao-ca.pem
   ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml
