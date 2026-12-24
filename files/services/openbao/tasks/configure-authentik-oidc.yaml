@@ -98,6 +98,9 @@
       - "default_role={{ openbao_authentik_oidc_default_role }}"
       - "oidc_client_secret=-"
     stdin: "{{ openbao_oidc_client_secret }}"
+    # OpenBao's CLI takes `key=-` verbatim; a trailing newline would become part
+    # of the client secret and break token exchange.
+    stdin_add_newline: false
   become: true
   become_user: "{{ openbao_user | default('vault') }}"
   environment:

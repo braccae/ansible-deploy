@@ -15,6 +15,9 @@
 #   openbao_authentik_oidc_configure configure OIDC auth for people (Authentik)
 #   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
 #   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
+#   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
+#   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
+#   openbao_plugins                   external auth plugin OCI images (ldap, radius)
 #   openbao_backup_enabled           install the Raft snapshot -> Borg config
 #
 # Secrets are never playbook variable values: the seal key is a root-only file
@@ -77,6 +80,19 @@
     # servers for Vault-backed certificate storage (files/services/proxy).
     # The token itself is not created here (see README.md).
     openbao_caddy_storage_configure: true
+    # External auth plugins: OpenBao 2.7 ships neither LDAP nor RADIUS.
+    # The declarative plugin stanza pulls each pinned OCI artifact into the
+    # writable plugin directory on server start.
+    openbao_plugin_directory: /openbao-plugins
+    openbao_plugin_auto_download: true
+    openbao_plugin_auto_register: true
+    openbao_plugins:
+      - type: auth
+        name: ldap
+        image: ghcr.io/openbao/openbao-plugin-auth-ldap:v0.2.0@sha256:5558107754c107961267e62ca6c64d27faf8b7f2c3db36195393d5397a83fbb8
+      - type: auth
+        name: radius
+        image: ghcr.io/openbao/openbao-plugin-auth-radius:v0.2.0@sha256:047657dd7458ee1b13d2a1b9ec9b55f214e818c027ee4fbecefed9278c94d707
     # External access: Cloudflare Access fronts openbao.mesh.homelabb.cc and
     # injects Cf-Access-Jwt-Assertion. Only non-secret identifiers are here:
     # the team domain, the Access application AUD and the service token client
@@ -112,9 +128,11 @@
     openbao_authentik_oidc_configure: true
     openbao_authentik_oidc_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao/"
     openbao_authentik_oidc_client_id: 198eFj2h0WblAZ1qbxJaqxTHk5WJJDlplWIxVKye
-    # Least privilege by default; a user in several groups can pick another
-    # role in the OpenBao UI.
-    openbao_authentik_oidc_default_role: openbao-readers
+    # The owner's Authentik superuser group is "admin"; the OIDC role of the
+    # same name is the default so the UI login works first try. The role still
+    # binds the groups claim to "admin", so only members of that group can use
+    # it; other users pick their own role in the OpenBao UI.
+    openbao_authentik_oidc_default_role: admin
     # Set true once to rewrite the config after rotating the client secret
     # (the secret cannot be read back, so it is not part of the diff).
     openbao_authentik_oidc_config_force: false
@@ -134,6 +152,20 @@
     # group). Adding a group later is one entry; optional "paths" entries are
     # rendered into its policy.
     openbao_authentik_groups:
+      # The owner's existing Authentik superuser group, used instead of the
+      # root token for administration. Admin-equivalent (sudo on every path);
+      # only creating another root token still needs an actual root token.
+      - name: admin
+        policy: openbao-authentik-admin
+        paths:
+          - path: "*"
+            capabilities:
+              - create
+              - read
+              - update
+              - delete
+              - list
+              - sudo
       - name: openbao-admins
         policy: openbao-authentik-admins
       - name: openbao-operators
@@ -156,6 +188,122 @@
       - name: ci-runner
         sub: openbao-ci
         policy: openbao-authentik-ci
+      # One least-privilege JWT role + policy per Authentik service account
+      # (the suite mirrors service_users plus the LDAP bind helper).
+      - name: ansible
+        sub: ansible
+        policy: openbao-authentik-ansible
+      - name: apps
+        sub: apps
+        policy: openbao-authentik-apps
+      - name: auth
+        sub: auth
+        policy: openbao-authentik-auth
+      - name: backup
+        sub: backup
+        policy: openbao-authentik-backup
+      - name: db
+        sub: db
+        policy: openbao-authentik-db
+      - name: proxy
+        sub: proxy
+        policy: openbao-authentik-proxy
+      - name: media
+        sub: media
+        policy: openbao-authentik-media
+      - name: virt
+        sub: virt
+        policy: openbao-authentik-virt
+      - name: nextcloud
+        sub: nextcloud
+        policy: openbao-authentik-nextcloud
+      - name: openbao-ldap
+        sub: openbao-ldap
+        policy: openbao-authentik-openbao-ldap
+    # LDAP through Authentik's LDAP outpost (auth/ldap, plugin v0.2.0).
+    # OpenBao searches as openbao-ldap, then binds as the user's DN with the
+    # user's app password. The bind password is never a repo value: set
+    # openbao_authentik_ldap_bind_password in vaulted vars or export
+    # OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD.
+    openbao_authentik_ldap_configure: true
+    openbao_authentik_ldap_url: ldaps://10.8.10.61:63600
+    openbao_authentik_ldap_binddn: cn=openbao-ldap,ou=users,dc=pants,dc=place
+    openbao_authentik_ldap_userdn: ou=users,dc=pants,dc=place
+    openbao_authentik_ldap_userattr: cn
+    openbao_authentik_ldap_groupdn: ou=groups,dc=pants,dc=place
+    openbao_authentik_ldap_groupattr: cn
+    # !unsafe keeps the LDAP plugin's {{.UserDN}} template literal from being
+    # evaluated by Ansible's Jinja pass.
+    openbao_authentik_ldap_groupfilter: !unsafe "(member={{.UserDN}})"
+    # Seconds: 15 minutes and 1 hour.
+    openbao_authentik_ldap_token_ttl: 900
+    openbao_authentik_ldap_token_max_ttl: 3600
+    # Set true once to rewrite the config after rotating the bind password.
+    openbao_authentik_ldap_config_force: false
+    # Authentik LDAP group cn -> OpenBao policy.
+    openbao_authentik_ldap_groups:
+      - name: admin
+        policy: openbao-authentik-admin
+      - name: ansible
+        policy: openbao-authentik-ansible
+      - name: apps
+        policy: openbao-authentik-apps
+      - name: auth
+        policy: openbao-authentik-auth
+      - name: backup
+        policy: openbao-authentik-backup
+      - name: db
+        policy: openbao-authentik-db
+      - name: proxy
+        policy: openbao-authentik-proxy
+      - name: media
+        policy: openbao-authentik-media
+      - name: virt
+        policy: openbao-authentik-virt
+      - name: nextcloud
+        policy: openbao-authentik-nextcloud
+      - name: openbao-ldap
+        policy: openbao-authentik-openbao-ldap
+    # RADIUS through Authentik's RADIUS outpost (auth/radius, plugin v0.2.0).
+    # RADIUS carries no groups, so every user is mapped explicitly. The shared
+    # secret is never a repo value: set openbao_authentik_radius_secret in
+    # vaulted vars or export OPENBAO_AUTHENTIK_RADIUS_SECRET.
+    openbao_authentik_radius_configure: true
+    openbao_authentik_radius_host: 10.8.10.61
+    openbao_authentik_radius_port: 18120
+    openbao_authentik_radius_nas_identifier: openbao
+    # Seconds: 15 minutes and 1 hour.
+    openbao_authentik_radius_token_ttl: 900
+    openbao_authentik_radius_token_max_ttl: 3600
+    # Set true once to rewrite the config after rotating the shared secret.
+    openbao_authentik_radius_config_force: false
+    openbao_authentik_radius_users:
+      - name: ansible
+        policy: openbao-authentik-ansible
+      - name: apps
+        policy: openbao-authentik-apps
+      - name: auth
+        policy: openbao-authentik-auth
+      - name: backup
+        policy: openbao-authentik-backup
+      - name: db
+        policy: openbao-authentik-db
+      - name: proxy
+        policy: openbao-authentik-proxy
+      - name: media
+        policy: openbao-authentik-media
+      - name: virt
+        policy: openbao-authentik-virt
+      - name: nextcloud
+        policy: openbao-authentik-nextcloud
+      - name: openbao-ldap
+        policy: openbao-authentik-openbao-ldap
+      # RADIUS carries no groups: the current members of Authentik's `admin`
+      # group are mirrored here. Update this list when the group changes.
+      - name: pants_the_person
+        policy: openbao-authentik-admin
+      - name: Andrew
+        policy: openbao-authentik-admin
     # Cloudflare WARP owns an nftables table that drops traffic between WARP
     # peers. A peer host (chuck, 10.16.0.174) reaches this TLS listener over
     # the LAN, so keep a port-only exception plus a symmetric reply route
@@ -205,6 +353,14 @@
     - name: Configure OpenBao KV storage for Caddy
       when: openbao_caddy_storage_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-caddy-storage.yaml
+
+    - name: Configure Authentik LDAP authentication
+      when: openbao_authentik_ldap_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-ldap.yaml
+
+    - name: Configure Authentik RADIUS authentication
+      when: openbao_authentik_radius_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-radius.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus ping: ping gets no baseline, only the agent.

@@ -9,6 +9,18 @@
 #               pg_basebackup/WAL archiving). See README.md.
 ui           = true
 cluster_name = "{{ openbao_cluster_name | default('homelab-openbao') }}"
+{% if openbao_plugins | default([]) | length > 0 %}
+# External plugins (OpenBao 2.7 does not ship LDAP or RADIUS built in).
+# They are pulled from pinned OCI artifacts into the writable plugin volume.
+plugin_directory      = "{{ openbao_plugin_directory | default('/openbao-plugins') }}"
+plugin_auto_download = {{ 'true' if (openbao_plugin_auto_download | default(true) | bool) else 'false' }}
+plugin_auto_register = {{ 'true' if (openbao_plugin_auto_register | default(true) | bool) else 'false' }}
+{% for openbao_plugin in openbao_plugins %}
+plugin "{{ openbao_plugin.type }}" "{{ openbao_plugin.name }}" {
+  image = "{{ openbao_plugin.image }}"
+}
+{% endfor %}
+{% endif %}
 
 api_addr     = "{{ openbao_api_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://' ~ (openbao_listen_address | default('127.0.0.1:8200'))) }}"
 cluster_addr = "{{ openbao_cluster_addr | default((('https' if not (openbao_tls_disable | default(true) | bool) else 'http')) ~ '://' ~ (openbao_cluster_listen_address | default('127.0.0.1:8201'))) }}"

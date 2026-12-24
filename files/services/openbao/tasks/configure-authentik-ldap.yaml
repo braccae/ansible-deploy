@@ -1,0 +1,157 @@
+---
+# LDAP logins through Authentik's LDAP outpost.
+#
+# Gated by openbao_authentik_ldap_configure and needs openbao_token (root or
+# sudo on the auth mount). OpenBao 2.7 does not ship LDAP built in: the
+# `ldap` auth plugin is pulled as a pinned OCI artifact by the declarative
+# plugin stanzas in config/server.hcl, and Authentik's LDAP provider is the
+# server (LDAPS with a self-signed certificate committed as the public CA in
+# config/authentik-ldap-ca.crt).
+#
+# The bind password is never a repo value: set
+# openbao_authentik_ldap_bind_password in vaulted vars or export
+# OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD. It is written over stdin, not argv.
+- name: Resolve the LDAP bind password (vaulted var or environment)
+  ansible.builtin.set_fact:
+    openbao_ldap_bind_password: >-
+      {{ openbao_authentik_ldap_bind_password
+         | default(lookup('env', 'OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD'), true) }}
+  no_log: true
+
+- name: Require the Authentik LDAP settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_authentik_ldap_url | default('') | length > 0
+      - openbao_authentik_ldap_binddn | default('') | length > 0
+      - openbao_ldap_bind_password | default('') | length > 0
+      - openbao_authentik_ldap_userdn | default('') | length > 0
+      - openbao_authentik_ldap_userattr | default('') | length > 0
+      - openbao_authentik_ldap_groupdn | default('') | length > 0
+      - openbao_authentik_ldap_groupattr | default('') | length > 0
+      - openbao_authentik_ldap_groups | default([]) | length > 0
+    fail_msg: >-
+      openbao_authentik_ldap_configure needs openbao_token, the LDAP URL,
+      bind DN, user/group search settings, at least one entry in
+      openbao_authentik_ldap_groups, and the bind password (vaulted
+      openbao_authentik_ldap_bind_password or the
+      OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD environment variable).
+    quiet: true
+  no_log: true
+
+# The certificate is public (self-signed, used both as the server certificate
+# and as the CA OpenBao trusts); it is committed, never secret.
+- name: Install the Authentik LDAP CA certificate
+  ansible.builtin.copy:
+    src: files/services/openbao/config/authentik-ldap-ca.crt
+    dest: "{{ openbao_server_root }}/config/authentik-ldap-ca.crt"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+
+- name: Read the auth methods
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ldap_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the LDAP auth method
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, enable, ldap]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'ldap/' not in (openbao_ldap_auth_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the LDAP auth configuration
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, read, -format=json, auth/ldap/config]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ldap_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current LDAP auth configuration
+  ansible.builtin.set_fact:
+    openbao_ldap_config_current: >-
+      {{ ((openbao_ldap_config.stdout | from_json).data)
+         if openbao_ldap_config.rc == 0 else {} }}
+    openbao_ldap_ca_pem: >-
+      {{ lookup('file', playbook_dir ~ '/files/services/openbao/config/authentik-ldap-ca.crt') }}
+
+# The bind password is not readable back, so the config is rewritten when a
+# non-secret field differs or the owner forces it after rotating the password.
+- name: Configure the LDAP auth method for Authentik
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - auth/ldap/config
+      - "url={{ openbao_authentik_ldap_url }}"
+      - "binddn={{ openbao_authentik_ldap_binddn }}"
+      - "bindpass=-"
+      - "certificate=@/openbao/config/authentik-ldap-ca.crt"
+      - "userdn={{ openbao_authentik_ldap_userdn }}"
+      - "userattr={{ openbao_authentik_ldap_userattr }}"
+      - "groupdn={{ openbao_authentik_ldap_groupdn }}"
+      - "groupattr={{ openbao_authentik_ldap_groupattr }}"
+      - "groupfilter={{ openbao_authentik_ldap_groupfilter }}"
+      - "deny_null_bind=true"
+      - "token_ttl={{ openbao_authentik_ldap_token_ttl | default(900) }}"
+      - "token_max_ttl={{ openbao_authentik_ldap_token_max_ttl | default(3600) }}"
+      - "token_no_default_policy=true"
+    stdin: "{{ openbao_ldap_bind_password }}"
+    # OpenBao's CLI takes `key=-` verbatim; a trailing newline would become part
+    # of the bind password.
+    stdin_add_newline: false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_ldap_config.rc != 0 or
+    openbao_ldap_config_current.url | default('') != openbao_authentik_ldap_url or
+    openbao_ldap_config_current.binddn | default('') != openbao_authentik_ldap_binddn or
+    openbao_ldap_config_current.certificate | default('') | trim != openbao_ldap_ca_pem | trim or
+    openbao_ldap_config_current.userdn | default('') != openbao_authentik_ldap_userdn or
+    openbao_ldap_config_current.userattr | default('') != openbao_authentik_ldap_userattr or
+    openbao_ldap_config_current.groupdn | default('') != openbao_authentik_ldap_groupdn or
+    openbao_ldap_config_current.groupattr | default('') != openbao_authentik_ldap_groupattr or
+    openbao_ldap_config_current.groupfilter | default('') != openbao_authentik_ldap_groupfilter or
+    not (openbao_ldap_config_current.deny_null_bind | default(false)) or
+    openbao_ldap_config_current.token_ttl | default(0) | int != openbao_authentik_ldap_token_ttl | default(900) | int or
+    openbao_ldap_config_current.token_max_ttl | default(0) | int != openbao_authentik_ldap_token_max_ttl | default(3600) | int or
+    not (openbao_ldap_config_current.token_no_default_policy | default(false)) or
+    openbao_authentik_ldap_config_force | default(false) | bool
+  changed_when: true
+  no_log: true
+
+- name: Configure each Authentik LDAP group mapping
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-ldap-group.yaml
+  loop: "{{ openbao_authentik_ldap_groups }}"
+  loop_control:
+    loop_var: openbao_ldap_group
+    label: "{{ openbao_ldap_group.name }}"

@@ -375,7 +375,7 @@ OpenBao sections keep their own gates):
 | OIDC | `openbao_authentik_oidc_discovery_url` | Authentik issuer, `https://auth.homelabb.cc/application/o/openbao/` |
 | OIDC | `openbao_authentik_oidc_client_id` | provider client ID (not secret) |
 | OIDC | `openbao_authentik_oidc_client_secret` | **secret**: vaulted var or `OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET` |
-| OIDC | `openbao_authentik_oidc_default_role` | role preselected in the UI (least privilege: `openbao-readers`) |
+| OIDC | `openbao_authentik_oidc_default_role` | role preselected in the UI (`admin`, bound to Authentik group `admin`; other users pick their own role) |
 | OIDC | `openbao_oidc_user_claim` | `preferred_username` |
 | OIDC | `openbao_oidc_scopes` | `openid`, `profile`, `email`, `groups` |
 | OIDC | `openbao_oidc_allowed_redirect_uris` | UI callback plus `http://localhost:8250/oidc/callback` |
@@ -384,10 +384,21 @@ OpenBao sections keep their own gates):
 | M2M | `openbao_authentik_m2m_configure` | enable `jwt-authentik/` and write config + roles |
 | M2M | `openbao_authentik_m2m_discovery_url` / `_bound_issuer` | Authentik M2M issuer |
 | M2M | `openbao_authentik_m2m_client_id` | provider client ID (the `aud` value) |
-| M2M | `openbao_authentik_m2m_clients` | list of `{name, sub, policy, paths?}` |
+| M2M | `openbao_authentik_m2m_clients` | list of `{name, sub, policy, paths?}`: one per Authentik service account |
 | M2M | `openbao_authentik_m2m_token_ttl` / `_max_ttl` | 15 min / 1 hour |
+| Plugins | `openbao_plugins` | list of `{type, name, image}`: pinned OCI artifacts pulled by `plugin_auto_download` (`auth ldap`, `auth radius`) |
+| LDAP | `openbao_authentik_ldap_configure` | enable `ldap/` and write config + group mappings |
+| LDAP | `openbao_authentik_ldap_bind_password` | **secret**: vaulted var or `OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD` |
+| LDAP | `openbao_authentik_ldap_url` / `_binddn` / `_userdn` / `_userattr` / `_groupdn` / `_groupattr` / `_groupfilter` | non-secret LDAP connection and search settings |
+| LDAP | `openbao_authentik_ldap_groups` | list of `{name, policy}`: Authentik LDAP group `cn` -> OpenBao policy |
+| LDAP | `openbao_authentik_ldap_config_force` | rewrite config after rotating the bind password |
+| RADIUS | `openbao_authentik_radius_configure` | enable `radius/` and write config + user mappings |
+| RADIUS | `openbao_authentik_radius_secret` | **secret**: vaulted var or `OPENBAO_AUTHENTIK_RADIUS_SECRET` |
+| RADIUS | `openbao_authentik_radius_host` / `_port` / `_nas_identifier` | `10.8.10.61`, `18120`, `openbao` |
+| RADIUS | `openbao_authentik_radius_users` | list of `{name, policy}`: RADIUS username -> OpenBao policy (RADIUS has no groups) |
+| RADIUS | `openbao_authentik_radius_config_force` | rewrite config after rotating the shared secret |
 
-Task files (both need `openbao_token` with sudo on the auth mounts, never
+Task files (all need `openbao_token` with sudo on the auth mounts, never
 committed):
 
 * `tasks/configure-authentik-oidc.yaml` enables `oidc/` when missing, writes
@@ -402,6 +413,19 @@ committed):
   `tasks/configure-authentik-machine.yaml` per client: policy from
   `config/policies/authentik-machine.hcl`, role from
   `config/jwt-authentik-role.json`.
+* `tasks/configure-authentik-ldap.yaml` enables `ldap/`, installs the public
+  Authentik LDAP certificate (`config/authentik-ldap-ca.crt`), writes
+  `auth/ldap/config` (bind password over stdin), and includes
+  `tasks/configure-authentik-ldap-group.yaml` per entry in
+  `openbao_authentik_ldap_groups`.
+* `tasks/configure-authentik-radius.yaml` enables `radius/`, writes
+  `auth/radius/config` (shared secret over stdin), and includes
+  `tasks/configure-authentik-radius-user.yaml` per entry in
+  `openbao_authentik_radius_users`.
+
+All secret writes set `stdin_add_newline: false`: OpenBao's CLI takes
+`key=-` verbatim, so Ansible's default trailing newline would become part of
+the secret (this broke the first RADIUS write).
 
 Every role and policy is read back first and only written when a field
 differs, the same pattern as the Cloudflare Access clients, so a second run
@@ -462,11 +486,13 @@ mapping expression is
 
 Remaining owner-only steps:
 
-1. Add people to the `openbao-*` groups. Membership is what selects the
+1. The owner is in Authentik's `admin` group, which now maps to
+   `openbao-authentik-admin` and is the UI's default role. Other people can
+   still be added to the `openbao-*` groups; membership is what selects the
    OpenBao policy after login, and the group names must match
    `openbao_authentik_groups`.
-2. Keep the app password safe and decide when to rotate it: the service
-   account token Authentik issued has its default 360-day expiry.
+2. Keep the app passwords safe and decide when to rotate them: the service
+   account tokens Authentik issued expire after 360 days.
 
 ### M2M token flow
 
@@ -507,13 +533,17 @@ by read-back instead.
 
 ### Secret locations
 
-Neither secret is in the repo:
+No secret is in the repo:
 
 | Secret | Path on the operator machine (0600) |
 | --- | --- |
 | Authentik OIDC client secret | `~/.config/openbao/authentik-oidc-client-secret` |
 | `openbao-ci` service-account app password | `~/.config/openbao/authentik-app-password` |
+| Authentik RADIUS shared secret | `~/.config/openbao/authentik-radius-secret` |
+| Service-account app passwords (one per account, dir 0700) | `~/.config/openbao/service-accounts/<name>.app-password` |
 
+The service-account files are:
+`~/.config/openbao/service-accounts/{ansible,apps,auth,backup,db,proxy,media,virt,nextcloud,openbao-ldap}.app-password`.
 No ansible vault password is available on that machine, so they are plain 0600
 files outside the repo, read into the environment for a run and never printed.
 The temporary OpenBao root token (`/root/.openbao-token`) and Authentik admin
@@ -523,10 +553,297 @@ token (`/root/.authentik-token`) are the owner's to revoke.
 
 Live on the-freezer as of 2026-12-23. Authentik has the OpenBao OIDC
 provider/application and the M2M provider/application/service account; OpenBao
-has `oidc/` (three group roles) and `jwt-authentik/` (role `ci-runner`)
-configured, and a second play run reported `changed=0`. Remaining: the owner
-merges the repo change, adds people to the `openbao-*` groups, and retires the
-temporary tokens.
+has `oidc/` (four group roles including `admin`) and `jwt-authentik/` (roles
+for `ci-runner` plus every service account) configured, and a second play run
+reported `changed=0`. Remaining: the owner merges the repo change, tries the
+OpenBao UI with role `admin`, and retires the temporary tokens.
+
+## Admin login, service accounts, LDAP and RADIUS (2026-12-23)
+
+### Owner report and root cause of the OIDC failure
+
+The owner tried to log in to OpenBao through Authentik and got:
+
+```
+OpenBao login failed. error validating claims: claim "groups" does not match any associated bound claim values
+```
+
+All three OIDC roles (`openbao-admins`, `openbao-operators`,
+`openbao-readers`) bind the `groups` claim to `openbao-*` groups, which were
+empty. The owner is in Authentik group `admin` (plus `cloud`, `webtop`), and
+the UI preselected `openbao-readers`, so the bound-claim check failed.
+
+### A. Authentik `admin` group -> OpenBao admin policy
+
+* `openbao_authentik_groups` now starts with
+  `{name: admin, policy: openbao-authentik-admin}` with
+  `paths: [{path: "*", capabilities: [create, read, update, delete, list, sudo]}]`.
+  The template also keeps `auth/token/lookup-self` (read) and
+  `auth/token/renew-self` (update).
+* `openbao_authentik_oidc_default_role` is now `admin`. The role still binds
+  `bound_claims.groups == ["admin"]`, so only members of Authentik's `admin`
+  group can use it; other users select their own role in the OpenBao UI. The
+  existing `openbao-admins`/`openbao-operators`/`openbao-readers` roles and
+  policies are unchanged.
+* Live read-back:
+  * `auth/oidc/config.default_role = admin`
+  * `auth/oidc/role/admin`: `user_claim=preferred_username`,
+    `bound_claims={"groups":["admin"]}`,
+    `token_policies=["openbao-authentik-admin"]`, `token_ttl=900`,
+    `token_max_ttl=3600`, `token_no_default_policy=true`
+  * `bao policy read openbao-authentik-admin` contains
+    `path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }`
+* Admin-equivalence was verified with a 60 s token
+  (`bao token create -policy=openbao-authentik-admin -ttl=60s -no-default-policy`):
+  `bao auth list`, `bao policy list`, `bao secrets list`, and creating and
+  deleting a throwaway policy all succeeded. The throwaway policy and the test
+  token were removed.
+* **Root token note**: this policy is the owner's intended replacement for the
+  root token. In OpenBao 2.7, root-protected paths (`sys/auth/*`,
+  `sys/raw/*`, `sys/audit`, `sys/plugins/catalog/*`, `sys/leases*`,
+  `sys/rotate*`, `sys/remount`, PKI `root*`, `auth/token/accessors*`,
+  `auth/token/revoke-orphan/*`) require the `sudo` capability
+  (`RootPrivsRequired` in `internal/vault/core.go`), which the wildcard `sudo`
+  grants; capabilities on `sys/raw/*`, `sys/auth/*`, `sys/audit` and a read of
+  `sys/config/state/sanitized` were verified. The operation that genuinely
+  needs an actual root token is creating another token with the `root` policy
+  (`internal/vault/token_store.go` refuses when the parent token is not root).
+  Initialization/unseal recovery are separate offline/unauthenticated
+  operations.
+* Human OIDC login cannot be completed headless; the role, policy and config
+  were verified by read-back. The owner should try the UI with role `admin`
+  (now the default).
+
+### B. Authentik service accounts and groups
+
+Created through the Authentik REST API (looked up by name first, idempotent).
+Each service account has `type: service_account`, `is_active: true`, belongs
+only to its own lowercase group, and has an app-password token:
+
+| Group / user / token suffix | user pk | token identifier |
+| --- | --- | --- |
+| `ansible` | 24 | `service-account-ansible-password` |
+| `apps` | 25 | `service-account-apps-password` |
+| `auth` | 26 | `service-account-auth-password` |
+| `backup` | 27 | `service-account-backup-password` |
+| `db` | 28 | `service-account-db-password` |
+| `proxy` | 29 | `service-account-proxy-password` |
+| `media` | 30 | `service-account-media-password` |
+| `virt` | 31 | `service-account-virt-password` |
+| `nextcloud` | 32 | `service-account-nextcloud-password` |
+| `openbao-ldap` | 33 | `service-account-openbao-ldap-password` |
+
+* The 9 `service_users` match `inventory/group_vars/all.yml`: `ansible`,
+  `apps`, `auth`, `backup`, `db`, `proxy`, `media`, `virt`, `nextcloud`.
+  `openbao-ldap` is the dedicated LDAP bind/search account for OpenBao.
+* `openbao-ci` (user pk 17, token `service-account-openbao-ci-password`) already
+  existed and was left untouched.
+* The existing capital-`Media` group (with Nana) was not touched; a separate
+  lowercase `media` group/service account was created.
+* Authentik `admin` group membership is unchanged: pk 14 `Andrew` and pk 7
+  `pants_the_person`.
+* App passwords were created with
+  `POST /api/v3/core/tokens/` (`identifier`, `intent=app_password`, `user`,
+  `expiring=true`, `expires=<now+360d>`) and the key was read once with
+  `GET /api/v3/core/tokens/<identifier>/view_key/`. The tenant setting
+  `/api/v3/admin/settings/` has `default_token_duration: "hours=300"`, which
+  caps app-password expiry, so each new service account alone got the user
+  attributes `goauthentik.io/user/token-expires: true` and
+  `goauthentik.io/user/token-maximum-lifetime: days=365` to permit a 360-day
+  expiry. No existing user or global setting was changed.
+* Verified via the API: all 10 groups exist, each user is in exactly its own
+  group, and each app-password token has `intent=app_password`, the matching
+  user, `expiring=true` and expiry `2027-12-18`. The keys are only in the
+  0600 files listed under "Secret locations" and were never printed.
+
+### C. Per-service OpenBao policies and JWT roles
+
+* `openbao_authentik_m2m_clients` keeps `ci-runner`/`openbao-ci` and adds one
+  entry per service account: role `<name>`, `sub: <name>`,
+  `policy: openbao-authentik-<name>` for the 9 `service_users` and
+  `openbao-ldap`.
+* Each policy comes from `config/policies/authentik-machine.hcl`: only
+  `auth/token/lookup-self` (read), `auth/token/renew-self` (update), plus
+  optional per-entry `paths`. No service account got admin or broad read.
+* Verified: all 11 roles exist under `auth/jwt-authentik/role` (`ci-runner` plus
+  the 10 above) and all 11 policies exist.
+* End-to-end proof for `ansible`: the `client_credentials` request at
+  `https://auth.homelabb.cc/application/o/token/` returned a JWT with
+  `iss=https://auth.homelabb.cc/application/o/openbao-m2m/`,
+  `aud=TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W`, `sub=ansible`.
+  `auth/jwt-authentik/login role=ansible` returned a renewable 900 s token with
+  `policies=["openbao-authentik-ansible"]`; `auth/token/lookup-self` worked,
+  `sys/policies/acl` was denied (403), and the token was revoked.
+
+### D. LDAP link (OpenBao -> Authentik LDAP outpost)
+
+#### External plugins
+
+* OpenBao 2.7.4 does not ship `ldap` or `radius`; both are external plugins
+  from `openbao/openbao-plugins`. `config/server.hcl` now declares them
+  declaratively (vars in `openbao.yaml`):
+  * `plugin_directory = "/openbao-plugins"`
+    (`openbao_plugin_directory`)
+  * `plugin_auto_download = true`, `plugin_auto_register = true`
+    (`openbao_plugin_auto_download`, `openbao_plugin_auto_register`)
+  * `plugin "auth" "ldap" { image = "ghcr.io/openbao/openbao-plugin-auth-ldap:v0.2.0@sha256:5558107754c107961267e62ca6c64d27faf8b7f2c3db36195393d5397a83fbb8" }`
+  * `plugin "auth" "radius" { image = "ghcr.io/openbao/openbao-plugin-auth-radius:v0.2.0@sha256:047657dd7458ee1b13d2a1b9ec9b55f214e818c027ee4fbecefed9278c94d707" }`
+* Host directory `/var/appdata/openbao/plugins` (vault:vault 0700, created by
+  `tasks/install-server.yaml`) is mounted writable at `/openbao-plugins` in
+  `quadlets/openbao.container`. `/openbao/plugins` could not be used: the
+  `quay.io/openbao/openbao:2.7.4` image's `/openbao` is owned by `nobody` and
+  is not writable in the rootless overlay (`crun: mkdir '/openbao/plugins':
+  Permission denied`), so the plugin directory is top-level.
+* `plugin_auto_register = true` is explicit: without it the OCI artifacts
+  downloaded but were not registered in the catalog.
+* After the server restart, `bao plugin list auth` showed `ldap` and `radius`
+  at `v0.2.0`, and `bao status` showed initialized=true, sealed=false. The
+  raw-release fallback was not needed.
+* Also fixed in `tasks/install-server.yaml`: the listener CA copy destination
+  used the container path (`openbao_tls_ca_file`, `/openbao/config/tls/ca.crt`)
+  as a host path; it now writes `{{ openbao_server_root }}/config/tls/ca.crt`
+  while the quadlet keeps `BAO_CACERT=/openbao/config/tls/ca.crt`.
+
+#### Authentik LDAP provider (pk 26)
+
+* New self-signed certificate `openbao-ldap-selfsigned` (pk
+  `ac15b63e-6d1d-4aec-ad1f-99fc9191beef`) with SANs `IP:10.8.10.61`,
+  `DNS:auth.homelabb.cc`, `DNS:auth.pants.place`,
+  `DNS:authentik.lab.lan`; the existing `authentik Self-signed Certificate`
+  used by OIDC signing was not modified. Provider 26's `certificate` now points
+  to the new certificate (valid until 2036). Its public PEM is committed as
+  `files/services/openbao/config/authentik-ldap-ca.crt`.
+* Provider 26 `authentication_flow` was set to `default-authentication-flow`
+  (`80e8e8c2-c505-4877-a748-a41990b6b65a`) as requested, and
+  `authorization_flow` was also set to it. In Authentik 2026.8.7 the LDAP
+  outpost's `bind_flow_slug` comes from `authorization_flow`
+  (`LDAPOutpostConfigSerializer.bind_flow_slug = CharField(source="authorization_flow.slug")`,
+  visible at `/api/v3/outposts/ldap/`), so setting only `authentication_flow`
+  left binds running `default-provider-authorization-implicit-consent` and
+  failing with `Flow does not apply to current user.` This is the one place
+  where the live behavior differed from the original hypothesis in the task.
+* Authentik's LDAP outpost only lets a user search the full directory with the
+  `Search full LDAP directory` permission. Created Authentik role
+  `openbao-ldap-search` (pk `94d48d86-cdca-4976-a1f2-e93c4d0fc4f8`),
+  assigned it the object permission
+  `authentik_providers_ldap.search_full_directory` on provider 26, and added
+  user `openbao-ldap`. No other role or object was changed.
+* Directory shape observed with `ldapsearch`: users are at
+  `cn=<username>,ou=users,dc=pants,dc=place` with attribute `cn`; groups are at
+  `cn=<group>,ou=groups,dc=pants,dc=place` with `member:
+  cn=<username>,ou=users,dc=pants,dc=place` (no `memberUid`/`uniqueMember`).
+* Verified: LDAPS bind + search as
+  `cn=openbao-ldap,ou=users,dc=pants,dc=place` (certificate PEM as CA,
+  `ldaps://10.8.10.61:63600`) and bind as `cn=ansible,ou=users,...` with its
+  app password; `insecure_tls` is false.
+
+#### OpenBao `ldap/` auth
+
+* Mount `ldap/` (type `ldap`, version `v0.2.0`).
+* `auth/ldap/config`: `url=ldaps://10.8.10.61:63600`, `certificate` = the
+  Authentik LDAP PEM above,
+  `binddn=cn=openbao-ldap,ou=users,dc=pants,dc=place`, `bindpass` (secret from
+  the 0600 file),
+  `userdn=ou=users,dc=pants,dc=place`, `userattr=cn`,
+  `groupdn=ou=groups,dc=pants,dc=place`, `groupattr=cn`,
+  `groupfilter=(member={{.UserDN}})`, `deny_null_bind=true`, `token_ttl=900`,
+  `token_max_ttl=3600`, `token_no_default_policy=true`. The bind password is
+  read from `openbao_authentik_ldap_bind_password` or
+  `OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD` and written over stdin.
+  `openbao_authentik_ldap_groupfilter` is tagged `!unsafe` in `openbao.yaml` so
+  Ansible does not try to evaluate the LDAP plugin's `{{.UserDN}}` placeholder.
+* Group mappings: `admin` -> `openbao-authentik-admin`; each service group
+  `<name>` -> `openbao-authentik-<name>` (including `openbao-ldap`).
+* End-to-end verification for `ansible` (`auth/ldap/login/ansible` with its app
+  password): token policies `["openbao-authentik-ansible"]` only, TTL 900 s,
+  `auth/token/lookup-self` succeeded, `sys/policies/acl` denied (403); token
+  revoked.
+
+### E. RADIUS link (OpenBao -> Authentik RADIUS outpost)
+
+* Authentik RADIUS provider 27: `authentication_flow` and
+  `authorization_flow` set to `default-authentication-flow`
+  (`80e8e8c2-c505-4877-a748-a41990b6b65a`). Same detail as LDAP:
+  `RadiusOutpostConfigSerializer.auth_flow_slug` is sourced from
+  `authorization_flow`. A raw Python RADIUS Access-Request to
+  `10.8.10.61:18120` with the shared secret returned Access-Accept for
+  `ansible` with its app password.
+* The RADIUS `shared_secret` was read from `GET /api/v3/providers/radius/27/`
+  and written to `~/.config/openbao/authentik-radius-secret` (0600, owned by
+  `developer`). It is never printed or committed; the task reads
+  `openbao_authentik_radius_secret` or `OPENBAO_AUTHENTIK_RADIUS_SECRET` and
+  writes it over stdin (`stdin_add_newline: false`).
+* OpenBao mount `radius/` (type `radius`, version `v0.2.0`), `auth/radius/config`:
+  `host=10.8.10.61`, `port=18120`, `secret` = the 0600 file,
+  `nas_identifier=openbao`, `token_ttl=900`, `token_max_ttl=3600`,
+  `token_no_default_policy=true`, `unregistered_user_policies` empty (no
+  fallback privilege).
+* User mappings: each service account `<name>` -> `openbao-authentik-<name>`;
+  plus the current members of Authentik's `admin` group,
+  `pants_the_person` and `Andrew`, -> `openbao-authentik-admin`. The RADIUS
+  plugin lowercases storage keys, so `Andrew` is stored as
+  `auth/radius/users/andrew` and looked up case-insensitively. RADIUS carries
+  no group information, so changes to `admin` membership must be mirrored in
+  `openbao_authentik_radius_users`.
+* End-to-end verification for `ansible` (`auth/radius/login/ansible` with its
+  app password): token policies `["openbao-authentik-ansible"]` only, TTL
+  900 s, `auth/token/lookup-self` succeeded, `sys/policies/acl` denied (403);
+  token revoked.
+
+### Apply, read-back and verification commands
+
+Apply with the live TLS listener values preserved (never put secrets on the
+command line; the extra-vars file with `openbao_token` and the TLS source copies
+are 0600 in `/tmp/opencode` and were removed afterwards):
+
+```sh
+cd /path/to/ansible-deploy-worktree
+export OPENBAO_AUTHENTIK_OIDC_CLIENT_SECRET="$(cat ~/.config/openbao/authentik-oidc-client-secret)"
+export OPENBAO_AUTHENTIK_LDAP_BIND_PASSWORD="$(cat ~/.config/openbao/service-accounts/openbao-ldap.app-password)"
+export OPENBAO_AUTHENTIK_RADIUS_SECRET="$(cat ~/.config/openbao/authentik-radius-secret)"
+env -u ANSIBLE_VAULT_PASSWORD_FILE ansible-playbook openbao.yaml --limit the-freezer \
+  --start-at-task 'Install the OpenBao server' \
+  -e @/tmp/opencode/bao/extra-vars.yml
+```
+
+`extra-vars.yml` held `openbao_token` plus the live listener overrides
+(`openbao_tls_disable: false`, `openbao_listen_address: 10.8.10.237:8200`,
+`openbao_cluster_listen_address: 10.8.10.237:8201`, and the controller-side
+`openbao_tls_cert_src`/`openbao_tls_key_src`/`openbao_tls_ca_src` copies).
+The rendered `/var/appdata/openbao/config/openbao.hcl` was verified to keep
+`address = "10.8.10.237:8200"`, `cluster_address = "10.8.10.237:8201"`,
+`tls_disable = false`, the TLS cert/key paths and `tls_min_version = "tls13"`.
+
+Read back (no secrets printed):
+
+```sh
+bao status -format=json
+bao auth list
+bao plugin list auth
+bao read auth/oidc/config
+bao read auth/oidc/role/admin
+bao policy read openbao-authentik-admin
+bao list auth/jwt-authentik/role
+bao policy list
+bao read auth/ldap/config       # bindpass is not returned
+bao list auth/ldap/groups
+bao read auth/radius/config    # secret is not returned
+bao list auth/radius/users
+```
+
+A second consecutive play run reported
+`changed=0` (ok=236, changed=0, failed=0), and after the work the server was
+initialized, unsealed, with `ldap/`, `radius/`, `oidc/`, `jwt-authentik/`,
+`jwt/`, `approle/` and `token/` mounted.
+
+### Owner steps
+
+1. Merge the PR once CI is green.
+2. Try the OpenBao UI login through Authentik with role `admin` (now the default).
+3. Revoke `/root/.openbao-token` and `/root/.authentik-token`, then rotate the
+   root token (owner action).
+4. Keep the 0600 secret files safe; rotate via the `_config_force` flags when
+   needed.
 
 ## Unseal: TPM-backed static seal
 

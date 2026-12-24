@@ -94,6 +94,17 @@
   loop_control:
     label: "{{ item.path }}"
 
+# External plugins are downloaded into this directory, so the server user
+# needs write access to it (mode 0700 keeps other host users out).
+- name: Ensure the OpenBao plugins directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/plugins"
+    state: directory
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0700"
+  when: openbao_plugins | default([]) | length > 0
+
 # The connection URL is a secret and never a playbook value in the repo. It
 # can be supplied from vaulted vars (create/rotate the Podman secret) or it may
 # already live only in the OpenBao user's Podman secret store on the host.
@@ -197,10 +208,12 @@
 
 # The CA certificate (not a secret) is only needed when clients, including
 # the in-container CLI, must verify a private CA.
+# openbao_tls_ca_file is the path inside the container (used by the quadlet's
+# BAO_CACERT); on the host the file lives next to the listener certificate.
 - name: Install the OpenBao listener CA certificate
   ansible.builtin.copy:
     src: "{{ openbao_tls_ca_src }}"
-    dest: "{{ openbao_tls_ca_file | default(openbao_server_root ~ '/config/tls/ca.crt') }}"
+    dest: "{{ openbao_server_root }}/config/tls/{{ openbao_tls_ca_file | default('/openbao/config/tls/ca.crt') | basename }}"
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
     mode: "0644"
