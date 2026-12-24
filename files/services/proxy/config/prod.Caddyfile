@@ -1,0 +1,37 @@
+{
+	email {$EMAIL}
+	storage vault {
+		addresses {$VAULT_ADDR}
+		token_path "/var/run/secrets/kubernetes.io/vault_token"
+	}
+	log {
+		level INFO
+		output stdout
+		format json
+	}
+	servers {
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+			}
+			tls
+		}
+	}
+	acme_dns cloudflare {$CF_API_TOKEN}
+
+	crowdsec {
+		api_url {$CROWDSEC_API_URL}
+		api_key {$CROWDSEC_API_KEY}
+		ticker_interval {$CROWDSEC_TICKER_INTERVAL}
+		appsec_url {$CROWDSEC_APPSEC_URL}
+		# enable_hard_fails {$CROWDSEC_ENABLE_HARD_FAILS}
+	}
+}
+
+127.0.0.1:80 {
+	handle /healthz {
+		respond "OK" 200
+	}
+}
+
+import /caddyfile.d/*.caddyfile

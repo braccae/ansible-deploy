@@ -26,7 +26,9 @@ The following services are deployed by this project:
     255, managed by `files/services/proxy/tasks/install-caddy-public.yml`).
     The rootful proxy layouts on the-freezer (pod), chuck (pod) and
     likes-it-cold (standalone Caddy) are **transitional** and stay modelled
-    until they are retired - they are not the target state.
+    until they are retired - they are not the target state. They run in
+    `MODE=prod` with CrowdSec enabled and Vault-backed certificate storage in
+    OpenBao (`kv/caddy`); see `files/services/proxy/README.md`.
 *   **CrowdSec**: Native security engine + nftables firewall bouncer on the
     bootc hosts (`crowdsec.yaml`); chuck keeps the container engine. See
     `files/services/crowdsec/README.md` for the hub-seeding workaround.

@@ -21,10 +21,10 @@ SecurityLabelDisable=true
 # PublishPort=6161:6060
 
 {% if proxy_crowdsec_appdata | default(false) %}
-Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/config:/etc/crowdsec:z
-Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.d:/etc/crowdsec/acquis.d:z
-Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:z
-Volume={{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/data:/var/lib/crowdsec/data:z
+Volume={{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/config:/etc/crowdsec:z
+Volume={{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/acquis.d:/etc/crowdsec/acquis.d:z
+Volume={{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/acquis.yaml:/etc/crowdsec/acquis.yaml:z
+Volume={{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/data:/var/lib/crowdsec/data:z
 {% endif %}
 
 Volume=/var/log:/run/log:ro,z

@@ -2,9 +2,9 @@
 Description=Keep the OpenBao TLS exception in the Cloudflare WARP nftables table
 # warp-svc owns and recreates the nftables table, so this runs after it and is
 # restarted with it (PartOf) whenever WARP restarts.
-After=warp-svc.service
+After=warp-svc.service network-online.target
 PartOf=warp-svc.service
-Wants=warp-svc.service
+Wants=warp-svc.service network-online.target
 
 [Service]
 Type=oneshot

@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the OpenBao token used by Caddy certificate storage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/etc/caddy/scripts/caddy-vault-token-renew.sh

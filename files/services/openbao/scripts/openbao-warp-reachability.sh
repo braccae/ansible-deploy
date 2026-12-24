@@ -27,6 +27,18 @@ if ! nft list table inet "$table" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Wait for the default route too; at boot this unit can run before the LAN
+# interface has its address and `ip route replace ... via <gateway>` would
+# fail with "Network is unreachable".
+for _ in $(seq 1 60); do
+  ip route show default | grep -q . && break
+  sleep 2
+done
+if ! ip route show default | grep -q .; then
+  echo "no default route; cannot add the OpenBao exception" >&2
+  exit 1
+fi
+
 if ! nft list chain inet "$table" input | grep -qF "ip saddr $peer tcp dport $port accept"; then
   nft insert rule inet "$table" input ip saddr "$peer" tcp dport "$port" accept
 fi

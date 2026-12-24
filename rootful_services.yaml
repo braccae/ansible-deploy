@@ -26,11 +26,21 @@
         # CrowdSec is native (crowdsec.yaml), so the proxy must not deploy a
         # container that would shadow crowdsec.service.
         proxy_crowdsec: "{{ ansible_hostname == 'chuck' }}"
-        proxy_crowdsec_appdata: "{{ ansible_hostname == 'the-freezer' }}"
+        proxy_crowdsec_appdata: "{{ ansible_hostname == 'chuck' }}"
+        # chuck's existing CrowdSec container stores its config, data, hub
+        # and acquis under /var/appdata/crowdsec; keep its acquis.yaml in
+        # place.
+        proxy_crowdsec_root: /var/appdata/crowdsec
+        proxy_crowdsec_manage_acquis: false
         proxy_pod_dns: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_cf_tunnel: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_cf_tunnel_pants: "{{ ansible_hostname == 'the-freezer' }}"
         proxy_caddyfile_dropins: true
+        # Prod mode stores certificates in OpenBao (KV v2 kv/caddy) and
+        # enables the CrowdSec bouncer block.
+        proxy_caddy_mode: prod
+        proxy_openbao_addr: https://10.8.10.237:8200
+        proxy_openbao_ca_path: /config/openbao-ca.pem
       ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml
 
     - name: Install Proxy - standalone Caddy (likes-it-cold)

@@ -37,10 +37,9 @@ The Caddy container also gets its bouncer settings from `host_vars`:
 `files/services/proxy/quadlets/caddy.container` injects `CROWDSEC_API_URL`,
 `CROWDSEC_APPSEC_URL`, `CROWDSEC_TICKER_INTERVAL` and the
 `crowdsec_api_key` secret. Register a `caddy` bouncer in each LAPI when the
-key is rotated (`cscli bouncers add caddy -o raw`). Note that the Caddy image's
-`dev.Caddyfile` (the default `MODE=dev` used by the rootful proxy quadlets)
-has the `crowdsec` block commented out, so the key is accepted by LAPI but
-Caddy only enforces decisions once that block is enabled.
+key is rotated (`cscli bouncers add caddy -o raw`). The rootful proxy quadlets
+run in `MODE=prod` (see `files/services/proxy/README.md`), so the CrowdSec
+bouncer block is active and Caddy enforces decisions.
 
 ## The CloudFront 403 and hub seeding
 

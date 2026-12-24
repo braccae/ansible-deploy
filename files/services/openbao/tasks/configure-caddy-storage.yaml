@@ -1,0 +1,136 @@
+---
+# Provisions the KV v2 mount and least-privilege policy Caddy uses for
+# certificate storage (gerolf-vent/caddy-vault-storage v1.2.4).
+#
+# Gated by openbao_caddy_storage_configure and requires openbao_token with
+# root/sudo capability on sys/mounts and policy management. The Caddy storage
+# token is deliberately NOT created or stored here: it is a secret kept out
+# of the repo, created separately as a periodic token bound to the
+# openbao-caddy-storage policy and delivered to each proxy host as the
+# rootful Podman secret vault_token (see files/services/proxy/README.md and
+# files/services/openbao/README.md).
+- name: Require an OpenBao token
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_caddy_storage_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_caddy_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines
+  ansible.builtin.set_fact:
+    openbao_caddy_mounts_current: "{{ openbao_caddy_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible kv mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        'kv/' not in openbao_caddy_mounts_current or
+        (openbao_caddy_mounts_current['kv/'].type == 'kv' and
+         (openbao_caddy_mounts_current['kv/'].options.version | default('')) == '2')
+    fail_msg: "The existing kv/ mount is not a KV v2 secrets engine."
+    quiet: true
+
+- name: Enable the KV v2 mount for Caddy storage
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - -path=kv
+      - -version=2
+      - kv
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'kv/' not in openbao_caddy_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Ensure the OpenBao policy directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the Caddy storage policy definition
+  ansible.builtin.copy:
+    src: files/services/openbao/config/policies/openbao-caddy-storage.hcl
+    dest: "{{ openbao_server_root }}/config/policies/openbao-caddy-storage.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed Caddy storage policy definition
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/openbao-caddy-storage.hcl"
+  register: openbao_caddy_policy_file
+
+- name: Read the current Caddy storage policy
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - openbao-caddy-storage
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_caddy_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the Caddy storage policy
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - openbao-caddy-storage
+      - /openbao/config/policies/openbao-caddy-storage.hcl
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_caddy_policy_current.rc != 0 or
+    openbao_caddy_policy_current.stdout | trim !=
+    openbao_caddy_policy_file.content | b64decode | trim
+  changed_when: true
+  no_log: true
