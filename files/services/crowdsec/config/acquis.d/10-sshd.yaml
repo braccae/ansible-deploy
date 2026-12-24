@@ -1,0 +1,8 @@
+---
+# SSH authentication events. OpenSSH 9 splits session processes into
+# sshd-session, so filter on the unit rather than SYSLOG_IDENTIFIER=sshd.
+source: journalctl
+journalctl_filter:
+  - "_SYSTEMD_UNIT=sshd.service"
+labels:
+  type: syslog

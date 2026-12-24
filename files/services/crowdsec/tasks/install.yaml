@@ -1,0 +1,231 @@
+---
+# Native CrowdSec security engine + nftables firewall bouncer.
+# Included by crowdsec.yaml; the hub is expected to be seeded already.
+#
+# Parameters, set by the calling playbook:
+#   crowdsec_lapi_listen_uri  LAPI address (default 127.0.0.1:8080; 8082 on
+#                             likes-it-cold, where 8080/8081 are taken)
+
+- name: Add the CrowdSec package repository
+  ansible.builtin.copy:
+    content: |
+      [crowdsec_crowdsec]
+      name=crowdsec_crowdsec
+      baseurl=https://packagecloud.io/crowdsec/crowdsec/el/9/$basearch
+      repo_gpgcheck=1
+      gpgcheck=1
+      enabled=1
+      gpgkey=
+        https://packagecloud.io/crowdsec/crowdsec/gpgkey
+        https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-EDE2C695EC9A5A5C.pub.gpg
+        https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg
+        https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg
+      sslverify=1
+      sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+      metadata_expire=3600
+    dest: /etc/yum.repos.d/crowdsec.repo
+    owner: root
+    group: root
+    mode: '0644'
+
+# bootc hosts have a read-only /usr: the packages come from the bootc image
+# (ghcr.io/braccae/alma:*). State present is a no-op when they are baked in;
+# if one is missing, it has to be added to the image rather than layered in.
+# use_backend is explicit because on bootc the package manager fact is
+# "atomic_container", which the dnf module cannot map to dnf4/dnf5 itself.
+- name: Install CrowdSec packages
+  ansible.builtin.dnf:
+    name:
+      - crowdsec
+      - crowdsec-firewall-bouncer-nftables
+    state: present
+    use_backend: dnf4
+
+- name: Ensure the CrowdSec acquisition directory exists
+  ansible.builtin.file:
+    path: /etc/crowdsec/acquis.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Install journald acquisition files
+  ansible.builtin.copy:
+    src: "files/services/crowdsec/config/acquis.d/{{ item }}"
+    dest: "/etc/crowdsec/acquis.d/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - 10-sshd.yaml
+    - 20-journald.yaml
+  notify: Reload crowdsec
+
+- name: Configure the local API address
+  ansible.builtin.template:
+    src: files/services/crowdsec/config/config.yaml.local.j2
+    dest: /etc/crowdsec/config.yaml.local
+    owner: root
+    group: root
+    mode: '0640'
+  notify: Restart crowdsec
+
+- name: Point the local API client credentials at the LAPI
+  ansible.builtin.replace:
+    path: /etc/crowdsec/local_api_credentials.yaml
+    regexp: '^url:.*$'
+    replace: "url: http://{{ crowdsec_lapi_listen_uri }}"
+  notify: Restart crowdsec
+
+- name: Enable the SSH collection
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - collections
+      - install
+      - crowdsecurity/sshd
+    creates: /etc/crowdsec/collections/sshd.yaml
+  notify: Restart crowdsec
+
+- name: Enable the syslog parser
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - parsers
+      - install
+      - crowdsecurity/syslog-logs
+    creates: /etc/crowdsec/parsers/s00-raw/syslog-logs.yaml
+  notify: Restart crowdsec
+
+- name: Enable the dateparse enrichment parser
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - parsers
+      - install
+      - crowdsecurity/dateparse-enrich
+    creates: /etc/crowdsec/parsers/s02-enrich/dateparse-enrich.yaml
+  notify: Restart crowdsec
+
+- name: Check whether the current machine credentials work
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - lapi
+      - status
+  register: crowdsec_lapi_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# A fresh image has credentials that do not match the machine row in the
+# local database ("machine not found"); this regenerates the pair in one go.
+- name: Regenerate local API credentials when they do not match
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - machines
+      - add
+      - -a
+      - --force
+  when: crowdsec_lapi_status.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Enable and start CrowdSec
+  ansible.builtin.systemd_service:
+    name: crowdsec.service
+    enabled: true
+    state: "{{ 'restarted' if crowdsec_lapi_status.rc != 0 else 'started' }}"
+    daemon_reload: true
+
+- name: Wait for the local API to accept connections
+  ansible.builtin.wait_for:
+    host: "{{ crowdsec_lapi_listen_uri.split(':')[0] }}"
+    port: "{{ crowdsec_lapi_listen_uri.split(':')[1] }}"
+    timeout: 60
+
+- name: Verify the local API credentials
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - lapi
+      - status
+  register: crowdsec_lapi_verify
+  until: crowdsec_lapi_verify.rc == 0
+  retries: 5
+  delay: 3
+  changed_when: false
+
+- name: List registered bouncers
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - bouncers
+      - list
+      - -o
+      - json
+  register: crowdsec_bouncers
+  changed_when: false
+
+- name: Register the firewall bouncer
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - bouncers
+      - add
+      - "{{ crowdsec_bouncer_name }}"
+      - -o
+      - raw
+  register: crowdsec_bouncer_add
+  when: crowdsec_bouncer_name not in (crowdsec_bouncers.stdout | from_json | map(attribute='name') | list)
+  changed_when: true
+  no_log: true
+
+- name: Point the firewall bouncer at the local API
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^api_url:'
+    line: "api_url: http://{{ crowdsec_lapi_listen_uri }}/"
+  notify: Restart crowdsec-firewall-bouncer
+
+- name: Store the firewall bouncer API key  # noqa: no-handler
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^api_key:'
+    line: "api_key: {{ crowdsec_bouncer_add.stdout }}"
+  when: crowdsec_bouncer_add is changed
+  no_log: true
+  notify: Restart crowdsec-firewall-bouncer
+
+- name: Enable and start the firewall bouncer
+  ansible.builtin.systemd_service:
+    name: crowdsec-firewall-bouncer.service
+    enabled: true
+    state: started
+
+# cdn-hub.crowdsec.net answers 403 for the home WAN address, so the daily hub
+# update fails here. The hub is seeded from chuck instead. Re-enable this timer
+# once the address is no longer blocked.
+- name: Disable the CrowdSec hub update timer
+  ansible.builtin.systemd_service:
+    name: crowdsec-hubupdate.timer
+    enabled: false
+    state: stopped
+
+- name: Restore SELinux contexts under /etc/crowdsec
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -R
+      - /etc/crowdsec
+  when: ansible_selinux.status | default('disabled') == 'enabled'
+  changed_when: false
+
+- name: Verify the LAPI answers cscli
+  ansible.builtin.command:
+    argv:
+      - cscli
+      - decisions
+      - list
+  changed_when: false

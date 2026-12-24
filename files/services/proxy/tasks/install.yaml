@@ -8,9 +8,19 @@
 #   proxy_caddy_resolv     (false) mount resolv.conf into caddy (the-freezer)
 #   proxy_crowdsec         (true)  deploy the crowdsec container
 #   proxy_crowdsec_appdata (false) bind crowdsec appdata (vs /var/log only)
+#   proxy_crowdsec_root    ({{ proxy_appdata_root }}/crowdsec) host directory
+#                                    holding the CrowdSec config/data/acquis
+#   proxy_crowdsec_manage_acquis (true) copy the repo acquis.yaml over it
 #   proxy_pod_dns          (false) pin DNS servers on the pod (the-freezer)
 #   proxy_cf_tunnel        (false) deploy the main Cloudflare tunnel
 #   proxy_cf_tunnel_pants  (false) deploy the pants.place Cloudflare tunnel
+#   proxy_caddy_mode       (prod)  image Caddyfile mode; prod uses the
+#                                    repo-managed prod.Caddyfile with Vault
+#                                    storage + CrowdSec
+#   proxy_openbao_addr     (https://10.8.10.237:8200) OpenBao listener
+#   proxy_openbao_ca_path  (/config/openbao-ca.pem) CA path inside Caddy
+#   proxy_openbao_ca_src   (files/services/openbao/config/ca.crt) public CA
+#   proxy_prod_caddyfile_src (files/services/proxy/config/prod.Caddyfile)
 - name: Ensure quadlet Folder
   become: true
   ansible.builtin.file:
@@ -35,6 +45,16 @@
     group: root
     mode: '0644'
   loop: "{{ proxy_quadlets }}"
+  register: proxy_quadlet_templates
+
+# When CrowdSec is native on the host, a leftover crowdsec.container quadlet
+# would generate a crowdsec.service that shadows the RPM unit. Remove it so
+# the daemon-reload below drops the generated unit.
+- name: Remove the CrowdSec proxy Quadlet when CrowdSec is not in the proxy
+  when: not (proxy_crowdsec | default(true))
+  ansible.builtin.file:
+    path: /etc/containers/systemd/proxy/crowdsec.container
+    state: absent
 
 - name: Create Caddy Folders
   become: true
@@ -49,6 +69,30 @@
     - data
     - caddyfile.d
 
+- name: Require the OpenBao vault token for Caddy storage
+  ansible.builtin.assert:
+    that:
+      - ((caddy | default({})).get('secrets', {}).get('VAULT_TOKEN', '')) | length > 0
+    fail_msg: >-
+      Caddy runs with Vault-backed certificate storage and needs
+      caddy.secrets.VAULT_TOKEN in the (gitignored) host_vars.
+    quiet: true
+  no_log: true
+
+# The baked prod.Caddyfile points storage at OpenBao; the container trusts
+# the homelab internal CA through VAULT_CACERT. /config is mounted in both the
+# proxy pod (the-freezer) and standalone (chuck, likes-it-cold) layouts.
+- name: Install the OpenBao CA certificate for Caddy
+  become: true
+  ansible.builtin.copy:
+    src: "{{ proxy_openbao_ca_src | default('files/services/openbao/config/ca.crt') }}"
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config/openbao-ca.pem"
+    owner: proxy
+    group: proxy
+    mode: '0644'
+    setype: container_file_t
+  register: proxy_openbao_ca
+
 - name: Create Caddy resolv.conf
   when: proxy_caddy_resolv | default(false)
   become: true
@@ -60,6 +104,21 @@
     owner: proxy
     group: proxy
     mode: '0644'
+
+# The image's baked prod.Caddyfile uses {env.VAR} placeholders, which Caddy
+# does not expand in global options (it only substitutes {$VAR} at Caddyfile
+# parse time). Mount this corrected copy at /etc/caddy/prod.Caddyfile; the
+# image and its baked Caddyfiles stay untouched.
+- name: Install the proxy prod.Caddyfile
+  become: true
+  ansible.builtin.copy:
+    src: "{{ proxy_prod_caddyfile_src | default('files/services/proxy/config/prod.Caddyfile') }}"
+    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config/prod.Caddyfile"
+    owner: proxy
+    group: proxy
+    mode: '0644'
+    setype: container_file_t
+  register: proxy_prod_caddyfile
 
 - name: Sync Caddyfile drop-ins
   when: proxy_caddyfile_dropins | default(false)
@@ -74,10 +133,10 @@
   when: proxy_crowdsec | default(true)
   become: true
   ansible.builtin.file:
-    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/{{ item }}"
-    owner: proxy
-    group: proxy
-    mode: '775'
+    dest: "{{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
     state: directory
   loop:
     - data
@@ -85,14 +144,16 @@
     - acquis.d
 
 - name: Copy crowdsec acquis.yaml
-  when: proxy_crowdsec | default(true)
+  when:
+    - proxy_crowdsec | default(true)
+    - proxy_crowdsec_manage_acquis | default(true)
   become: true
   ansible.builtin.copy:
     src: files/services/proxy/config/crowdsec/crowdsec_aquis.yml
-    dest: "{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/crowdsec/acquis.yaml"
-    owner: proxy
-    group: proxy
-    mode: '775'
+    dest: "{{ proxy_crowdsec_root | default((proxy_appdata_root | default('/var/home/proxy/appdata')) ~ '/crowdsec') }}/acquis.yaml"
+    owner: root
+    group: root
+    mode: '0644'
 
 - name: Add Secret - admin email
   become: true
@@ -111,13 +172,70 @@
     skip_existing: false
 
 - name: Add Secret - crowdsec api key
-  when: proxy_crowdsec | default(true)
+  when: caddy is defined and caddy.secrets.CROWDSEC_API_KEY is defined
   become: true
   containers.podman.podman_secret:
     name: crowdsec_api_key
     data: "{{ caddy.secrets.CROWDSEC_API_KEY }}"
     state: present
     skip_existing: false
+
+- name: Add Secret - OpenBao vault token
+  when: caddy is defined and caddy.secrets.VAULT_TOKEN is defined
+  become: true
+  containers.podman.podman_secret:
+    name: vault_token
+    data: "{{ caddy.secrets.VAULT_TOKEN }}"
+    state: present
+    skip_existing: false
+  no_log: true
+  register: proxy_vault_token_secret
+
+# The Caddy storage token is periodic; this timer renews it weekly so the
+# certificate storage does not silently stop working at expiry.
+- name: Ensure the Caddy helper directory exists
+  become: true
+  ansible.builtin.file:
+    path: /etc/caddy/scripts
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the Caddy vault token renewal script
+  become: true
+  ansible.builtin.template:
+    src: files/services/proxy/scripts/caddy-vault-token-renew.sh
+    dest: /etc/caddy/scripts/caddy-vault-token-renew.sh
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the Caddy vault token renewal service
+  become: true
+  ansible.builtin.copy:
+    src: files/services/proxy/systemd/caddy-vault-token-renew.service
+    dest: /etc/systemd/system/caddy-vault-token-renew.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the Caddy vault token renewal timer
+  become: true
+  ansible.builtin.copy:
+    src: files/services/proxy/systemd/caddy-vault-token-renew.timer
+    dest: /etc/systemd/system/caddy-vault-token-renew.timer
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable and start the Caddy vault token renewal timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: caddy-vault-token-renew.timer
+    enabled: true
+    state: started
+    daemon_reload: true
 
 - name: Add Secret - cloudflare tunnel token
   when: proxy_cf_tunnel | default(false)
@@ -184,3 +302,20 @@
     daemon_reload: true
     name: "{{ 'proxy-pod.service' if proxy_caddy_in_pod | default(true) else 'caddy.service' }}"
     state: "started"
+  register: proxy_start
+
+# `state: started` does not apply changed quadlet content to an already
+# running pod, so restart it once when the units, the CA or the token changed.
+- name: Restart proxy after Quadlet or credential changes
+  become: true
+  when:
+    - >-
+      proxy_quadlet_templates is changed or
+      proxy_openbao_ca is changed or
+      proxy_prod_caddyfile is changed or
+      proxy_vault_token_secret is changed
+    - not proxy_start is changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: "{{ 'proxy-pod.service' if proxy_caddy_in_pod | default(true) else 'caddy.service' }}"
+    state: restarted

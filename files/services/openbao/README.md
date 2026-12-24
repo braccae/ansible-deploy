@@ -938,6 +938,60 @@ Live state after that increment (now superseded by "Initialization and SSH CA
 uninitialized and sealed, listening on loopback only, with PostgreSQL storage
 and the real TPM-backed static seal.
 
+## Caddy certificate storage (2026-12-23)
+
+The per-host Caddy proxies (the-freezer, chuck, likes-it-cold) now store
+their certmagic state in OpenBao through
+`gerolf-vent/caddy-vault-storage` v1.2.4 instead of local files under `/data`.
+Details and deployment notes are in
+[`files/services/proxy/README.md`](../proxy/README.md).
+
+* **KV v2 mount**: `kv` (new, alongside the existing untouched `secret/`
+  mount). Caddy's defaults are `secrets_mount_path=kv`,
+  `secrets_path_prefix=caddy`, so objects live under `kv/caddy/`.
+* **Policy**: `openbao-caddy-storage`, from
+  `config/policies/openbao-caddy-storage.hcl`, with exactly the three path
+  blocks the module's startup capability check requires:
+  `kv/metadata/caddy/*` (create/read/update/delete/list),
+  `kv/data/caddy/*` (create/read/update), `kv/delete/caddy/*`
+  (create/update). The built-in `default` policy (attached to the token)
+  supplies `sys/capabilities-self`, `auth/token/lookup-self` and
+  `auth/token/renew-self`, which the module's capability check and renewal
+  call.
+* **Token**: a periodic token bound to `openbao-caddy-storage` (never the root
+  token), stored only in the gitignored host_vars as
+  `caddy.secrets.VAULT_TOKEN` and delivered to each host as the rootful
+  Podman secret `vault_token`. The command is in the proxy README; OpenBao
+  caps the period at `max_lease_ttl` (768h), so the proxy play installs a
+  weekly `caddy-vault-token-renew.timer` that calls `auth/token/renew-self`
+  from a short-lived container with that secret mounted (token never written
+  to the host filesystem).
+* **Provisioning in repo**:
+  `tasks/configure-caddy-storage.yaml` (included by `openbao.yaml` when
+  `openbao_caddy_storage_configure` is true) ensures the `kv` KV v2 mount and
+  writes the policy. A second run reports `changed=0`.
+* **Public CA**: the homelab internal CA public certificate is committed as
+  `config/ca.crt` (sha256
+  `13fd190a3e8d368b62bde4f55dd37c5a74a162d0229213e73a390bfe0e9442a0`,
+  subject `CN=homelab-openbao-ca, O=homelab`, expires 2036-12-18) and installed
+  as `<proxy_appdata_root>/caddy/config/openbao-ca.pem` (0644,
+  `container_file_t`) for `VAULT_CACERT`.
+* **Certificate migration**: existing `/data` trees were backed up on each
+  host (`/root/caddy-data-backup-20261223.tar.gz`, root 0600) and then
+  imported into `kv/caddy` as KV v2 entries `{"base64": <file bytes>}`
+  (metadata `max_versions=1`). 150 files were imported: 8 `acme`, 1 `caddy`,
+  141 `certificates`; overlapping paths across hosts kept the newest copy.
+  Caddy now loads them from OpenBao instead of re-issuing certificates.
+* **Least-privilege check** (with the Caddy token, against
+  `https://10.8.10.237:8200`): metadata/data writes under `kv/caddy` and
+  listing `kv/metadata/caddy` returned 204/200/200; listing `secret/metadata`,
+  reading `secret/data/audiomuse/config` and reading `sys/mounts` returned 403.
+* **Baked Caddyfile caveat**: the image's baked `prod.Caddyfile` uses
+  `{env.VAR}` in global options, which Caddy 2.11.9 does not substitute at
+  Caddyfile parse time (only `{$VAR}` is replaced). The image and its baked
+  Caddyfiles were not modified; the proxy mounts a repo-managed
+  `config/prod.Caddyfile` with the same content and `{$VAR}` syntax.
+
 ## Owner decisions
 
 Resolved: TLS ingress at `openbao.mesh.homelabb.cc` (end-to-end, 2026-12-20),
@@ -945,7 +999,7 @@ sshd signed certificates, rootless agent on every host, Postgres storage (cut
 over 2026-12-21), real seal key provisioned (2026-12-21), subuid range fixed
 (2026-12-21), server initialized (2026-12-21), SSH CA live on the fleet
 (2026-12-21), chuck WARP reachability and the agent on chuck and ping
-(2026-12-21).
+(2026-12-21), Caddy certificate storage in `kv/caddy` (2026-12-23).
 
 Still open:
 

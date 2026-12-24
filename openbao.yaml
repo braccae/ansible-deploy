@@ -14,6 +14,7 @@
 #   openbao_external_access_configure configure JWT auth for Cloudflare Access
 #   openbao_authentik_oidc_configure configure OIDC auth for people (Authentik)
 #   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
+#   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
 #   openbao_backup_enabled           install the Raft snapshot -> Borg config
 #
 # Secrets are never playbook variable values: the seal key is a root-only file
@@ -72,6 +73,10 @@
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
     openbao_backup_enabled: false
     openbao_ssh_configure: false
+    # KV v2 mount "kv" plus the least-privilege policy used by the Caddy
+    # servers for Vault-backed certificate storage (files/services/proxy).
+    # The token itself is not created here (see README.md).
+    openbao_caddy_storage_configure: true
     # External access: Cloudflare Access fronts openbao.mesh.homelabb.cc and
     # injects Cf-Access-Jwt-Assertion. Only non-secret identifiers are here:
     # the team domain, the Access application AUD and the service token client
@@ -196,6 +201,10 @@
     - name: Configure Authentik JWT authentication for service accounts
       when: openbao_authentik_m2m_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-m2m.yaml
+
+    - name: Configure OpenBao KV storage for Caddy
+      when: openbao_caddy_storage_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-caddy-storage.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus ping: ping gets no baseline, only the agent.
