@@ -16,6 +16,18 @@
       - --prefix=/run/postgres
     creates: /run/postgres
 
+- name: Remove retired MongoDB quadlet
+  become: true
+  ansible.builtin.file:
+    path: /etc/containers/systemd/central_db/mongo.container
+    state: absent
+
+- name: Remove retired MongoDB container
+  become: true
+  containers.podman.podman_container:
+    name: systemd-mongo
+    state: absent
+
 - name: Copy Quadlets
   become: true
   ansible.builtin.copy:
@@ -63,14 +75,13 @@
         mode: '755'
         state: directory
 
-- name: Create Appdata Folder - Mongo
-  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
+- name: Create Appdata Folder - DocumentDB Gateway TLS
   become: true
   ansible.builtin.file:
-    dest: /var/home/db/appdata/mongo
+    dest: /var/home/db/appdata/documentdb-gateway/tls
     owner: db
     group: db
-    mode: '755'
+    mode: '0700'
     state: directory
 
 - name: Create Dumps Folder
@@ -81,6 +92,24 @@
     group: db
     mode: '755'
     state: directory
+
+- name: Create DocumentDB Gateway Config Folder
+  become: true
+  ansible.builtin.file:
+    path: /etc/documentdb-gateway
+    owner: root
+    group: root
+    mode: '0755'
+    state: directory
+
+- name: Copy DocumentDB Gateway Configuration
+  become: true
+  ansible.builtin.copy:
+    src: files/services/centraldb/config/documentdb-gateway.json
+    dest: /etc/documentdb-gateway/SetupConfiguration.json
+    owner: root
+    group: root
+    mode: '0644'
 
 # The hardened image's initdb only allows host connections from loopback.
 # Remote clients (apps on other hosts) authenticate with scram, as they did
@@ -102,20 +131,11 @@
 
 - name: Add Podman Secret - Postgres
   become: true
+  no_log: true
   # become_user: db
   containers.podman.podman_secret:
     name: central_db_postgres_admin
     data: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
-    state: present
-    skip_existing: false
-
-- name: Add Podman Secret - Mongo
-  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
-  become: true
-  # become_user: db
-  containers.podman.podman_secret:
-    name: central_db_mongo
-    data: "{{ central_db.secrets.MONGO_DB_ROOT }}"
     state: present
     skip_existing: false
 
@@ -130,26 +150,14 @@
 
 - name: Add Systemd Secret - Central DB Postgres Admin
   become: true
+  no_log: true
   ansible.builtin.shell:
     executable: /bin/bash
     cmd: >
       set -o pipefail &&
       printf %s "{{ central_db.secrets.POSTGRES_ROOT_PASS }}" |
       systemd-creds encrypt --name=centraldb_postgres - /etc/credstore.encrypted/centraldb/postgres
-  # no_log: true
     creates: /etc/credstore.encrypted/centraldb/postgres
-
-- name: Add Systemd Secret - Central DB Mongo
-  when: ansible_hostname != 'cold-war' and central_db_mongo | default(true)
-  become: true
-  ansible.builtin.shell:
-    executable: /bin/bash
-    cmd: >
-      set -o pipefail &&
-      printf %s "{{ central_db.secrets.MONGO_DB_ROOT }}" |
-      systemd-creds encrypt --name=centraldb_mongo - /etc/credstore.encrypted/centraldb/mongo
-  # no_log: true
-    creates: /etc/credstore.encrypted/centraldb/mongo
 
 - name: Core Backups
   become: true
@@ -170,12 +178,119 @@
     name: central-db-pod
     state: "restarted"
 
-# - name: Start Mongo
-#   when: ansible_hostname != 'cold-war'
-#   become: true
-#   # become_user: db
-#   ansible.builtin.systemd_service:
-#     # scope: user
-#     daemon_reload: true
-#     name: mongo.service
-#     state: "stopped"
+- name: Restart Postgres
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: postgres
+    state: "restarted"
+
+# podman_container_exec reports supports_check_mode=True but still runs the
+# command, so skip the runtime steps in --check mode (the services have not
+# been restarted with the new image yet at that point).
+- name: Configure DocumentDB runtime
+  when: not ansible_check_mode
+  block:
+    - name: Wait for PostgreSQL to accept connections
+      become: true
+      containers.podman.podman_container_exec:
+        name: systemd-postgres
+        argv:
+          - pg_isready
+          - -d
+          - postgres
+          - -U
+          - postgres
+      register: central_db_pg_ready
+      until: central_db_pg_ready.rc == 0
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    - name: Check whether the DocumentDB extension is installed
+      become: true
+      containers.podman.podman_container_exec:
+        name: systemd-postgres
+        argv:
+          - psql
+          - -U
+          - postgres
+          - -d
+          - postgres
+          - -tA
+          - -c
+          - "SELECT 1 FROM pg_extension WHERE extname = 'documentdb'"
+      register: central_db_documentdb_extension_check
+      failed_when: central_db_documentdb_extension_check.rc != 0
+      changed_when: false
+
+    - name: Initialize DocumentDB extension in the postgres database
+      become: true
+      when: central_db_documentdb_extension_check.stdout | trim != '1'
+      containers.podman.podman_container_exec:
+        name: systemd-postgres
+        argv:
+          - psql
+          - -U
+          - postgres
+          - -d
+          - postgres
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - "CREATE EXTENSION IF NOT EXISTS documentdb CASCADE;"
+      register: central_db_documentdb_extension
+      failed_when: central_db_documentdb_extension.rc != 0
+      changed_when: true
+
+    - name: Check for the DocumentDB admin user
+      become: true
+      containers.podman.podman_container_exec:
+        name: systemd-postgres
+        argv:
+          - psql
+          - -U
+          - postgres
+          - -d
+          - postgres
+          - -tA
+          - -c
+          - "SELECT 1 FROM pg_roles WHERE rolname = 'mongo_admin'"
+      register: central_db_documentdb_admin_user
+      failed_when: central_db_documentdb_admin_user.rc != 0
+      changed_when: false
+
+    # The SQL superuser `admin` already exists on these hosts (used by the
+    # centraldb Ansible tasks and backups with POSTGRES_ROOT_PASS),
+    # DocumentDB reserves `root`, and the default BlockedRolePrefixes rejects
+    # names starting with `documentdb`, so the Mongo-compatible admin user is
+    # `mongo_admin`. The SQL is passed on stdin so the password never appears
+    # in argv.
+    - name: Create DocumentDB admin user
+      become: true
+      when: central_db_documentdb_admin_user.stdout | trim != '1'
+      no_log: true
+      vars:
+        central_db_documentdb_admin_spec:
+          createUser: mongo_admin
+          pwd: "{{ central_db.secrets.MONGO_DB_ROOT }}"
+          roles:
+            - role: readWriteAnyDatabase
+              db: admin
+            - role: clusterAdmin
+              db: admin
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: >-
+          podman exec -i systemd-postgres
+          psql -U postgres -d postgres -v ON_ERROR_STOP=1 -tA
+        stdin: >-
+          SELECT documentdb_api.create_user($ddb${{ central_db_documentdb_admin_spec | to_json }}$ddb$);
+      changed_when: true
+
+    - name: Start DocumentDB Gateway
+      become: true
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: documentdb-gateway
+        state: "restarted"
