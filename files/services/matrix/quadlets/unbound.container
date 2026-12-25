@@ -13,6 +13,12 @@ Volume=%h/appdata/matrix/unbound/config/unbound.conf:/usr/local/unbound/unbound.
 # If binding 127.0.0.1:53 fails because the pod sysctl is not applied, use:
 # User=0
 
+HealthCmd=["/usr/bin/drill","@127.0.0.1","-p","53","localhost"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+
 [Service]
 Restart=always
 

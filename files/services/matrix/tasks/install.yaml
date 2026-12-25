@@ -50,7 +50,10 @@
     - { path: tuwunel/config, mode: '0700' }
     - { path: tuwunel/data, mode: '0750' }
     - { path: tuwunel/backups, mode: '0700' }
-    - { path: postgres/data, mode: '0750' }
+    # The postgres image runs as uid 70 after dropping privileges, which maps
+    # to a subuid on the host and is "other" on this mount root. Keep it
+    # non-listable but traversable so uid 70 can reach 18/docker.
+    - { path: postgres/data, mode: '0751' }
     - { path: unbound/config, mode: '0750' }
     - { path: ntfy/config, mode: '0750' }
     - { path: ntfy/data, mode: '0750' }

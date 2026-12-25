@@ -18,6 +18,12 @@ Volume=%h/appdata/matrix/discord:/data:z
 # The appservice listener also serves direct media mxc URIs. matrix.pod
 # publishes 29334 on host loopback for Caddy at discord-media.pants.place.
 
+HealthCmd=["/usr/bin/curl","-fsS","-o","/dev/null","http://127.0.0.1:29334/_matrix/mau/live"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
 [Service]
 Restart=always
 
