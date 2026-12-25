@@ -3,6 +3,19 @@
 # host has no credentials yet or rotation is requested) mints a secret-id.
 # The resulting map is consumed by the fleet play, which writes the credential
 # files on each host; no secret is ever stored on the controller or in git.
+- name: Look up the OpenBao service user for AppRole enrollment
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_enroll_passwd
+
+- name: Remember the OpenBao service user IDs for AppRole enrollment
+  ansible.builtin.set_fact:
+    openbao_uid: >-
+      {{ openbao_enroll_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+    openbao_gid: >-
+      {{ openbao_enroll_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][2] }}
+
 - name: Require an OpenBao token for AppRole enrollment
   ansible.builtin.assert:
     that:

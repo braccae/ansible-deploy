@@ -26,15 +26,25 @@
   changed_when: false
   no_log: true
 
+- name: Resolve the credential directory for {{ openbao_approle_host }}
+  ansible.builtin.set_fact:
+    openbao_approle_credentials_dir: >-
+      {{ (('/var/lib/openbao/' ~
+           (hostvars[openbao_approle_host].openbao_agent_inimage_instance |
+            default(openbao_agent_inimage_instance | default('host'))))
+          if (hostvars[openbao_approle_host].openbao_agent_layout | default('container')) == 'inimage'
+          else ((hostvars[openbao_approle_host].openbao_user_home |
+                 default(openbao_user_home | default('/var/lib/vault'))) ~ '/openbao-agent')) }}
+
 - name: Check for existing credential files on {{ openbao_approle_host }}
   ansible.builtin.command:
     argv:
       - test
       - -s
-      - "{{ openbao_agent_credentials_dir }}/role-id"
+      - "{{ openbao_approle_credentials_dir }}/role-id"
       - -a
       - -s
-      - "{{ openbao_agent_credentials_dir }}/secret-id"
+      - "{{ openbao_approle_credentials_dir }}/secret-id"
   delegate_to: "{{ openbao_approle_host }}"
   become: true
   register: openbao_approle_existing_credentials

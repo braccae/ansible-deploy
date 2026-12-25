@@ -1,0 +1,3 @@
+{{- with secret "kv/data/homelab/pki/root-ca" -}}
+{{ .Data.data.certificate }}
+{{- end }}

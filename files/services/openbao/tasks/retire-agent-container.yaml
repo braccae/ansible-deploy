@@ -1,0 +1,131 @@
+---
+# Retire the legacy rootless container OpenBao agent on a host that has moved
+# to the alma-bootc in-image agent. Only the agent quadlet, its container and
+# the vault user identity units/timer are removed; the OpenBao server
+# (openbao.container, openbao.service, its data and its Podman secrets) is
+# deliberately left untouched.
+- name: Look up the legacy OpenBao agent user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_retire_passwd
+
+- name: Remember the legacy OpenBao agent user ID
+  ansible.builtin.set_fact:
+    openbao_retire_uid: >-
+      {{ openbao_retire_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+
+- name: Check for legacy container agent files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd/openbao-agent.container"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.service"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.timer"
+  register: openbao_retire_files
+
+- name: Check for the legacy container agent in rootless Podman
+  ansible.builtin.command:
+    argv:
+      - podman
+      - ps
+      - -aq
+      - --filter
+      - name=^openbao-agent$
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+  register: openbao_retire_container
+  changed_when: false
+  failed_when: false
+
+- name: Stop and disable the legacy container agent user service
+  ansible.builtin.systemd_service:
+    name: openbao-agent.service
+    scope: user
+    state: stopped
+    enabled: false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_retire_uid }}/bus"
+  when: >-
+    (openbao_retire_files.results | selectattr('stat.exists') | list | length > 0) or
+    (openbao_retire_container.stdout | default('') | trim | length > 0)
+  failed_when: false
+
+- name: Stop and disable the legacy agent identity timer
+  ansible.builtin.systemd_service:
+    name: openbao-agent-identity.timer
+    scope: user
+    state: stopped
+    enabled: false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_retire_uid }}/bus"
+  when: openbao_retire_files.results[2].stat.exists
+  failed_when: false
+
+- name: Remove the legacy OpenBao agent container
+  ansible.builtin.command:
+    argv:
+      - podman
+      - rm
+      - -f
+      - openbao-agent
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+  when: openbao_retire_container.stdout | default('') | trim | length > 0
+  changed_when: true
+
+- name: Remove the legacy container agent quadlet and vault user units
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd/openbao-agent.container"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.service"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.timer"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/timers.target.wants/openbao-agent-identity.timer"
+    - "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/default.target.wants/openbao-agent.service"
+
+- name: Reload the vault user manager after retiring the container agent
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - daemon-reload
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_retire_uid }}/bus"
+  changed_when: false
+  failed_when: false
+
+- name: Clear any failed state of the retired container agent unit
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - reset-failed
+      - openbao-agent.service
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    HOME: "{{ openbao_user_home | default('/var/lib/vault') }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_retire_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_retire_uid }}/bus"
+  changed_when: false
+  failed_when: false

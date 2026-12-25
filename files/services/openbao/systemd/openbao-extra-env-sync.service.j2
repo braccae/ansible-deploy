@@ -1,0 +1,16 @@
+[Unit]
+Description=Install OpenBao-rendered {{ item.name }} environment file
+After=openbao-agent@{{ openbao_agent_inimage_instance }}.service
+
+[Service]
+Type=oneshot
+Environment="OPENBAO_SYNC_SOURCE={{ item.source }}"
+Environment="OPENBAO_SYNC_DESTINATION={{ item.destination }}"
+Environment="OPENBAO_SYNC_OWNER={{ item.owner | default('root') }}"
+Environment="OPENBAO_SYNC_GROUP={{ item.group | default(item.owner | default('root')) }}"
+Environment="OPENBAO_SYNC_MODE={{ item.mode | default('0600') }}"
+Environment="OPENBAO_SYNC_RESTART_USER={{ item.restart_user | default('') }}"
+ExecStart=/etc/openbao/scripts/openbao-extra-env-sync.sh {{ (item.restart_units | default([])) | join(' ') }}
+
+[Install]
+WantedBy=multi-user.target

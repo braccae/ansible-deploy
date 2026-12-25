@@ -1498,29 +1498,36 @@ cert/key/bundle names, container paths) are Ansible variables in
   with 0/0/true. Host PKI roles are `host-<short hostname>`; the play asserts
   the inventory name equals the host's detected `hostname -s` (all five
   currently match).
-* **In-image contract (future switch)**: `openbao_agent_layout: inimage` is
-  implemented in `tasks/install-agent.yaml` +
-  `tasks/install-agent-inimage.yaml` against the alma-bootc paths: units
-  `openbao-agent@host.service`, `openbao-cert-install@host.service`/`.path`;
-  agent user `openbao-agent-host`; config `/etc/openbao-agent/host/agent.hcl`;
+* **In-image contract (live on the four bootc hosts since 2026-12-25)**:
+  `openbao_agent_layout` is set per host in `inventory/hosts.yml`: `inimage`
+  for `the-freezer`, `likes-it-cold`, `chuck` and `larry`; `container` for
+  `ping` (non-bootc, no in-image units). `tasks/install-agent.yaml` +
+  `tasks/install-agent-inimage.yaml` deliver against the alma-bootc contract:
+  units `openbao-agent@host.service`, `openbao-cert-install@host.service`/
+  `.path`; agent user `openbao-agent-host`; config
+  `/etc/openbao-agent/host/agent.hcl` (0640 root:openbao-agent-host);
   credentials `/var/lib/openbao/host/{role-id,secret-id}` (0640
-  root:openbao-agent-host); staging `/var/lib/openbao/host/staging/`; image
-  identity helper `/usr/libexec/openbao/host-identity` +
-  `openbao-host-identity.service` writing
-  `/run/openbao-agent/host/identity.json` (`fqdn`, `short_name`, `ips`); leaf
-  `/etc/pki/tls/certs/host.crt` + `/etc/pki/tls/private/host.key`; root anchor
-  `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem`; image-published
-  container trust at `/var/lib/openbao/container-trust`. The agent normalizes
-  `agent.hcl` and AppRole files to `0640 root:openbao-agent-host` at start;
-  after Ansible writes credential files it restarts
-  `openbao-agent@host.service` and `openbao-cert-install@host.path` when those
-  units are loaded (or a reboot does). The image owns unenrollment
-  (`/usr/sbin/openbao-unenroll-host`) and status
+  root:openbao-agent-host); templates in
+  `/etc/openbao-agent/host/templates/` (0640 root:openbao-agent-host);
+  staging `/var/lib/openbao/host/staging/` (0700 openbao-agent-host) and
+  rendered extras in `/var/lib/openbao/host/rendered/` (0750
+  openbao-agent-host). The image identity helper
+  `/usr/libexec/openbao/host-identity` + `openbao-host-identity.service`
+  writes `/run/openbao-agent/host/identity.json` (`fqdn`, `short_name`,
+  `dns_names`, `ips`). The agent renders the public root CA from
+  `kv/data/homelab/pki/root-ca` and the host leaf/chain into the staging
+  directory; the image's `openbao-cert-install@host.path` validates and
+  installs the root anchor (`/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem`),
+  updates host + container trust, and installs `/etc/pki/tls/certs/host.crt`
+  (0644 root:root) and `/etc/pki/tls/private/host.key` (0600 root:root).
+  The agent also renders `/var/lib/openbao/host/rendered/ssh-user-ca.pub` and
+  any `openbao_agent_extra_templates` entries. After writing config/templates,
+  Ansible retires the legacy container agent, starts/enables the image units,
+  and handles the image unit start-limit issues described below. The image
+  owns unenrollment (`/usr/sbin/openbao-unenroll-host`) and status
   (`/usr/sbin/openbao-agent-status host`); an unreadable root cert at
-  `kv/data/homelab/pki/root-ca` shows as a template error in the agent journal.
-  The in-image branch does not install the container identity helper or
-  quadlet. It is not run live yet because those units are not landed; the live
-  fleet stays on `openbao_agent_layout: container`.
+  `kv/data/homelab/pki/root-ca` shows as a template error in the agent
+  journal.
 
 ### Live rollout evidence (2026-12-24)
 
@@ -1557,6 +1564,92 @@ cert/key/bundle names, container paths) are Ansible variables in
   (`warp-openbao-reachability.service` on the-freezer) so chuck could reach
   the TLS listener again; no repo behavior was changed for that.
 
+### Live rollout (2026-12-25): in-image enrollment and container agent retirement
+
+The four alma-bootc hosts (`the-freezer`, `likes-it-cold`, `chuck`, `larry`)
+were enrolled on the in-image systemd agent; `ping` stayed on the rootless
+container agent. The server play minted AppRole secret IDs only for the four
+bootc hosts (the in-image credential directories did not exist yet); `ping`'s
+existing container credentials were left untouched.
+
+* **Inventory and configuration**: `inventory/hosts.yml` sets
+  `openbao_agent_layout: inimage` on the four bootc hosts and `container` on
+  `ping`, plus the-freezer's `openbao_agent_extra_templates` (source
+  `/etc/openbao-agent/host/templates/audiomuse-postgres.ctmpl`, destination
+  `/var/lib/openbao/host/rendered/audiomuse-postgres.env`, perms `0600`) and
+  `openbao_agent_extra_template_syncs`. `openbao.yaml` no longer hardcodes
+  `openbao_agent_layout: container` in either play; `config/agent.hcl` takes
+  the in-image config, template, rendered, runtime and credential paths.
+  In-image host leaves are staged for `openbao-cert-install@host.path` with
+  `config/templates/host-cert-staging.ctmpl`; `root-ca.ctmpl` renders the KV
+  root CA. `tasks/retire-agent-container.yaml` removes the legacy rootless
+  `openbao-agent` container, its vault user quadlet and the vault
+  `openbao-agent-identity.{service,timer}` units while leaving the-freezer's
+  OpenBao server (`openbao.container`/`openbao.service`, `/var/appdata/openbao`
+  and its Podman secrets) untouched.
+* **AudioMuse capability preserved**: the-freezer's in-image agent renders
+  `audiomuse-postgres.env` from the existing `openbao-agent-audiomuse`
+  policy. `openbao-extra-env-sync-audiomuse-postgres.service`/`.path` watch
+  the in-image rendered file and atomically keep
+  `/var/home/media/.config/audiomuse/postgres.env` (`media:media 0600`)
+  current, restarting the media AudioMuse user services only when the content
+  changes. The path unit was verified live by touching the rendered file; the
+  sync service ran and both files matched.
+* **Image-side start-limit fixes**: on the alma-bootc image,
+  `openbao-host-identity.service` was restarted rapidly at boot by the
+  NetworkManager dispatcher and hit the default start limit; a drop-in sets
+  `StartLimitIntervalSec=0`. `openbao-container-trust.path` and
+  `openbao-cert-install@host.path` set `PathExists=` alongside `PathChanged=`;
+  because their target services are `Type=oneshot` and become inactive
+  immediately, `PathExists=` re-triggered them in a tight loop until the start
+  limit was hit (and after staging existed, `openbao-cert-install@host.service`
+  spun continuously). Drop-ins clear `PathExists=` and keep `PathChanged=` for
+  the CA bundle and the staging bundle/root-CA files. Both path watchers were
+  verified to trigger once on file change and then return to waiting with no
+  failed units.
+* **Per-host verification** (all four bootc hosts):
+  `openbao-agent@host.service` active and enabled;
+  `openbao-cert-install@host.path` active and enabled;
+  `openbao-cert-install@host.service` inactive after installing;
+  `systemctl --failed` contains no OpenBao units.
+  `openbao-agent-status host` reports config and both credential files as
+  `root:openbao-agent-host 640`, the trust anchor as
+  `O=homelab, CN=homelab-openbao-root-ca`, and a valid host certificate.
+  `openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
+  -untrusted /var/lib/openbao/host/staging/ca-chain.pem
+  /etc/pki/tls/certs/host.crt` returns `OK`;
+  `/etc/pki/tls/certs/host.crt` is `root:root 644`,
+  `/etc/pki/tls/private/host.key` is `root:root 600` and its public key matches
+  the certificate; `rendered/ssh-user-ca.pub` matches
+  `/etc/ssh/openbao_user_ca.pub`.
+* **Legacy retirement**: on all four bootc hosts the vault user's
+  `openbao-agent` container, `openbao-agent.container` quadlet and
+  `openbao-agent-identity.{service,timer}` units are gone and
+  `openbao-agent.service` is inactive. Exactly one `bao agent` process runs per
+  host (the in-image `/etc/openbao-agent/host/agent.hcl` on the four; the
+  container `/openbao/config/agent.hcl` on `ping`), so there are no duplicate
+  token renewals. On `the-freezer`, `openbao.service`, the `openbao` container
+  and its data remain active and the server still reports initialized/unsealed.
+* **Ping unchanged**: `ping` keeps its rootless container agent active,
+  `openbao-agent-identity.timer` active, no in-image units, and continues to
+  render `/var/lib/vault/openbao-agent/rendered/{host.crt,host.key,
+  host-bundle.pem,ssh-user-ca.pub}`; the rotated host leaf verifies against
+  the root anchor with the intermediate from `host.crt`.
+* **Remaining image-side issues**: the alma-bootc `openbao-agent@host` runs
+  the RPM `bao` 2.6.6-1.el10_3 while the server is OpenBao 2.7.4 (the agent
+  logs a version-mismatch note but works). The image's own
+  `openbao-container-trust.path` and `openbao-cert-install@.path` `PathExists=`
+  loops and the `openbao-host-identity.service` boot start-limit still need an
+  upstream alma-bootc fix; the drop-ins installed by
+  `install-agent-inimage.yaml` are the workaround until then.
+* **Commands used**:
+  `ansible-playbook openbao.yaml --start-at-task 'Enroll OpenBao agent AppRoles'
+  -e @/tmp/opencode/openbao-live-vars.yml` (extra vars: `ansible_user`,
+  `ansible_ssh_private_key_file`, `openbao_token` from
+  `/root/.openbao-token`, and the published SSH CA public key).
+  `ansible-lint openbao.yaml` and `ansible-playbook openbao.yaml
+  --syntax-check` both pass.
+
 ### Rollback
 
 1. Stop delivering host certs: set `openbao_agent_pki_enabled: false` and
@@ -1582,11 +1675,13 @@ cert/key/bundle names, container paths) are Ansible variables in
   (`/root/openbao-seal-backup/tls/`, `config/ca.crt`) for
   `openbao.mesh.homelabb.cc`; it was deliberately not switched to this PKI
   root in this increment.
-* **alma-bootc embedding**: the in-image agent units, user, identity helper
-  (`/usr/libexec/openbao/host-identity` -> `fqdn`, `short_name`, `ips`) and
-  root-anchor installer are owned by the alma-bootc agent. Switch
-  `openbao_agent_layout` to `inimage` once those units are landed; the KV
-  root cert, repo root cert and the `pki-host` mount are ready for it.
+* **alma-bootc embedding**: the in-image agent is live on the four bootc
+  hosts (2026-12-25). Remaining upstream image follow-ups: fix the
+  `PathExists=` loop in `openbao-container-trust.path` and
+  `openbao-cert-install@.path`, remove/raise the boot start limit for
+  `openbao-host-identity.service`, and resolve the agent package (2.6.6)
+  versus server (2.7.4) version mismatch. The Ansible drop-ins are the
+  current workaround.
 * **Offline root custody**: move the root key/cert directory into the owner's
   offline password manager/safe as with the seal key; keep only the public
   root certificate in the repo.
@@ -1602,7 +1697,9 @@ over 2026-12-21), real seal key provisioned (2026-12-21), subuid range fixed
 (2026-12-21), server initialized (2026-12-21), SSH CA live on the fleet
 (2026-12-21), chuck WARP reachability and the agent on chuck and ping
 (2026-12-21), Caddy certificate storage in `kv/caddy` (2026-12-23), host PKI
-with offline root and OpenBao-held intermediate `pki-host` (2026-12-24).
+with offline root and OpenBao-held intermediate `pki-host` (2026-12-24),
+in-image agent enrollment on the four bootc hosts and legacy container agent
+retirement (2026-12-25).
 
 Still open:
 
@@ -1636,7 +1733,7 @@ Still open:
 6. **Offline PKI root custody** - keep
    `/root/openbao-seal-backup/pki/root-ca.key` offline with the owner (same
    treatment as the seal key); only the public root certificate is committed.
-7. **Listener CA and alma-bootc** - migrate the OpenBao listener /
-   `caddy-public` manual homelab CA to this PKI root later (owner said after
-   host certs), and land the alma-bootc in-image agent units/identity helper
-   so `openbao_agent_layout: inimage` can be enabled.
+7. **Listener CA** - migrate the OpenBao listener / `caddy-public` manual
+   homelab CA to this PKI root later (owner said after host certs). The
+   alma-bootc in-image agent units are now live on the four bootc hosts; see
+   the remaining image-side follow-ups above.
