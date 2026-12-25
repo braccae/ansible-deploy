@@ -5,12 +5,15 @@
 # server play (openbao_approle_enrollment), with the existing vaulted-var path
 # (openbao_agent_role_id / openbao_agent_secret_id) kept as a fallback.
 #
-# Layouts (openbao_agent_layout):
-#   container  live rootless Podman quadlet under the vault user (default)
+# Layouts (openbao_agent_layout, set per host in inventory):
+#   container  rootless Podman quadlet under the vault user (default, non-bootc
+#              host such as ping)
 #   inimage    alma-bootc systemd contract (openbao-agent@host etc.); the image
-#              owns config/identity/installer, Ansible only enrolls credentials
+#              owns the units/identity/installer, Ansible delivers credentials,
+#              config and templates, retires the legacy container agent and
+#              starts the image units
 #
-# Paths are variables so the in-image migration is a variable/path swap.
+# Paths are variables so the layouts share this task graph.
 - name: Resolve the agent AppRole credentials
   ansible.builtin.set_fact:
     openbao_agent_enrollment: >-

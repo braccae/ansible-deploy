@@ -354,14 +354,10 @@
       the-freezer: openbao-agent
     openbao_approle_enroll: true
     openbao_approle_rotate_secret_ids: false
-    # Agent layout: "container" is the live rootless quadlet under vault;
-    # "inimage" is the alma-bootc systemd contract (openbao-agent@host etc.).
-    openbao_agent_layout: container
+    # Agent layout is set per host in inventory/hosts.yml: "inimage" on the
+    # alma-bootc hosts (openbao-agent@host etc.), "container" on ping.
     openbao_agent_inimage_instance: host
     openbao_agent_inimage_state_dir: "/var/lib/openbao/{{ openbao_agent_inimage_instance }}"
-    openbao_agent_credentials_dir: >-
-      {{ openbao_agent_inimage_state_dir if openbao_agent_layout == 'inimage'
-         else (openbao_user_home ~ '/openbao-agent') }}
   tasks:
     - name: Install the OpenBao server
       when: openbao_server_enabled | bool
@@ -434,23 +430,75 @@
     # the old range and collides with auth.)
     openbao_subid_start: 2802000
     openbao_subid_count: 65536
-    openbao_agent_layout: container
     openbao_agent_inimage_instance: host
     openbao_agent_inimage_user: "openbao-agent-{{ openbao_agent_inimage_instance }}"
     openbao_agent_inimage_config_dir: "/etc/openbao-agent/{{ openbao_agent_inimage_instance }}"
+    openbao_agent_inimage_templates_dir: "{{ openbao_agent_inimage_config_dir }}/templates"
     openbao_agent_inimage_state_dir: "/var/lib/openbao/{{ openbao_agent_inimage_instance }}"
     openbao_agent_inimage_staging_dir: "{{ openbao_agent_inimage_state_dir }}/staging"
+    openbao_agent_inimage_rendered_dir: "{{ openbao_agent_inimage_state_dir }}/rendered"
     openbao_agent_inimage_identity_file: "/run/openbao-agent/{{ openbao_agent_inimage_instance }}/identity.json"
     openbao_agent_root: "{{ openbao_user_home }}/openbao-agent"
-    openbao_agent_config_file: "{{ openbao_agent_root }}/agent.hcl"
-    openbao_agent_templates_dir: "{{ openbao_agent_root }}/templates"
-    openbao_agent_rendered_root: "{{ openbao_agent_root }}/rendered"
+    openbao_agent_config_file: >-
+      {{ (openbao_agent_inimage_config_dir ~ '/agent.hcl')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else (openbao_agent_root ~ '/agent.hcl') }}
+    openbao_agent_templates_dir: >-
+      {{ openbao_agent_inimage_templates_dir
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else (openbao_agent_root ~ '/templates') }}
+    openbao_agent_rendered_root: >-
+      {{ openbao_agent_inimage_rendered_dir
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else (openbao_agent_root ~ '/rendered') }}
     openbao_agent_role_id_file: >-
-      {{ (openbao_agent_inimage_state_dir ~ '/role-id') if openbao_agent_layout == 'inimage'
+      {{ (openbao_agent_inimage_state_dir ~ '/role-id')
+         if (openbao_agent_layout | default('container')) == 'inimage'
          else (openbao_agent_root ~ '/role-id') }}
     openbao_agent_secret_id_file: >-
-      {{ (openbao_agent_inimage_state_dir ~ '/secret-id') if openbao_agent_layout == 'inimage'
+      {{ (openbao_agent_inimage_state_dir ~ '/secret-id')
+         if (openbao_agent_layout | default('container')) == 'inimage'
          else (openbao_agent_root ~ '/secret-id') }}
+    # Paths as seen by the agent process (inside the container for the
+    # container layout, on the host for the in-image layout).
+    openbao_agent_config_root: >-
+      {{ openbao_agent_inimage_config_dir
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config' }}
+    openbao_agent_config_templates_dir: >-
+      {{ openbao_agent_inimage_templates_dir
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/templates' }}
+    openbao_agent_config_rendered_dir: >-
+      {{ openbao_agent_inimage_rendered_dir
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/rendered' }}
+    openbao_agent_config_runtime_dir: >-
+      {{ ('/tmp/openbao-agent-' ~ openbao_agent_inimage_instance)
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/run/openbao-agent' }}
+    openbao_agent_config_role_id_file: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/role-id')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/role-id' }}
+    openbao_agent_config_secret_id_file: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/secret-id')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/secret-id' }}
+    openbao_agent_config_pid_file: >-
+      {{ '' if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/run/openbao-agent/pid' }}
+    openbao_agent_config_token_file: >-
+      {{ '' if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/run/openbao-agent/token' }}
+    openbao_agent_static_secret_render_interval: >-
+      {{ '5m' if (openbao_agent_layout | default('container')) == 'inimage' else '10m' }}
+    openbao_agent_exit_on_retry_failure: >-
+      {{ (openbao_agent_layout | default('container')) != 'inimage' }}
+    openbao_agent_ca_cert: >-
+      {{ (openbao_agent_inimage_config_dir ~ '/bootstrap-ca.pem')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/ca.pem' }}
     openbao_agent_container_config_root: /openbao/config
     openbao_agent_container_templates_dir: "{{ openbao_agent_container_config_root }}/templates"
     openbao_agent_container_rendered_dir: "{{ openbao_agent_container_config_root }}/rendered"
@@ -473,10 +521,11 @@
     openbao_agent_bundle_file: host-bundle.pem
     openbao_agent_cert_file: host.crt
     openbao_agent_key_file: host.key
-    openbao_agent_extra_templates: []
+    # Extra templates are set per host in inventory (the-freezer renders
+    # AudioMuse's Postgres env file with in-image paths).
     # Install the public root CA as a system trust anchor only on non-bootc
     # hosts (ping; detected by /run/ostree-booted). Bootc hosts get it at
-    # runtime from KV via the image.
+    # runtime from KV through the in-image agent and certificate installer.
     openbao_pki_install_trust_anchor: true
     # Every host talks to the same TLS listener. On the server host that is its
     # own address; other hosts use the direct LAN address with the CA
@@ -486,7 +535,6 @@
     # The live listener uses the homelab internal CA; the public cert is in the
     # repo and is not a secret. Keep these defaults so a re-run does not render
     # an agent that cannot verify the listener TLS certificate.
-    openbao_agent_ca_cert: /openbao/config/ca.pem
     openbao_agent_ca_cert_src: files/services/openbao/config/ca.crt
     # The SSH user CA is owner-approved for the whole agent fleet, ping
     # included (2026-12-21). install-sshd-ca.yaml never disables key auth,
@@ -505,6 +553,12 @@
     - name: Install the OpenBao agent
       when: openbao_agent_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent.yaml
+
+    - name: Sync rendered extra agent templates to service users
+      when:
+        - openbao_agent_enabled | bool
+        - openbao_agent_extra_template_syncs | default([]) | length > 0
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent-extra-template-sync.yaml
 
     - name: Check whether this host is ostree/bootc managed
       ansible.builtin.stat:

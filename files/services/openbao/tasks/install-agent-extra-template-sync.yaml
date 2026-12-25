@@ -1,0 +1,69 @@
+---
+# Install root-side sync units that deliver an in-image agent's rendered extra
+# template (for example AudioMuse's Postgres env file) to a service user's
+# config directory. The agent user cannot write into another user's home, so
+# a root oneshot copies it atomically when the rendered file changes.
+- name: Ensure the OpenBao script directory exists
+  ansible.builtin.file:
+    path: /etc/openbao/scripts
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao extra template sync helper
+  ansible.builtin.copy:
+    src: files/services/openbao/scripts/openbao-extra-env-sync.sh
+    dest: /etc/openbao/scripts/openbao-extra-env-sync.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao extra template sync service
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/openbao-extra-env-sync.service.j2
+    dest: "/etc/systemd/system/openbao-extra-env-sync-{{ item.name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ openbao_agent_extra_template_syncs | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_extra_template_sync_services
+
+- name: Install the OpenBao extra template sync path watcher
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/openbao-extra-env-sync.path.j2
+    dest: "/etc/systemd/system/openbao-extra-env-sync-{{ item.name }}.path"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ openbao_agent_extra_template_syncs | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_extra_template_sync_paths
+
+- name: Reload systemd for the OpenBao extra template sync units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    (openbao_extra_template_sync_services is changed) or
+    (openbao_extra_template_sync_paths is changed)
+
+- name: Enable and start the OpenBao extra template sync services
+  ansible.builtin.systemd_service:
+    name: "openbao-extra-env-sync-{{ item.name }}.service"
+    enabled: true
+    state: started
+  loop: "{{ openbao_agent_extra_template_syncs | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}.service"
+
+- name: Enable and start the OpenBao extra template sync path watchers
+  ansible.builtin.systemd_service:
+    name: "openbao-extra-env-sync-{{ item.name }}.path"
+    enabled: true
+    state: started
+  loop: "{{ openbao_agent_extra_template_syncs | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}.path"

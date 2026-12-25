@@ -2,10 +2,11 @@
 # Keeps the narrow OpenBao TLS exception in the Cloudflare WARP nftables table.
 #
 # WARP owns table inet cloudflare-warp and recreates it whenever warp-svc
-# starts, so the exception cannot live in a static nftables file: it is a
-# companion oneshot unit ordered after warp-svc (and restarted with it). The
-# helper only adds the OpenBao port for one peer address, plus a destination
-# route that keeps the reply path symmetric with the peer's inbound path.
+# starts or reconnects, so the exception cannot live in a static nftables
+# file: it is a companion unit ordered after warp-svc (and restarted with it)
+# plus a timer that re-checks it. The helper only adds the OpenBao port for one
+# peer address, plus a destination route that keeps the reply path symmetric
+# with the peer's inbound path.
 - name: Ensure the OpenBao helper directory exists
   ansible.builtin.file:
     path: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}"
@@ -32,12 +33,48 @@
     mode: "0644"
   register: openbao_warp_unit
 
+- name: Install the WARP reachability timer
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/warp-openbao-reachability.timer
+    dest: /etc/systemd/system/warp-openbao-reachability.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_warp_timer
+
+- name: Ensure the warp-svc drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/warp-svc.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# A timer re-checks the table, but this also makes an explicit/auto warp-svc
+# restart pull in the helper immediately instead of waiting for the next tick.
+- name: Pull the OpenBao reachability helper into every warp-svc start
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ansible-deploy openbao).
+      # Start the OpenBao reachability helper whenever warp-svc starts or
+      # restarts; the helper waits for WARP to reach Connected before applying.
+      [Unit]
+      Wants=warp-openbao-reachability.service
+    dest: /etc/systemd/system/warp-svc.service.d/10-openbao-reachability.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_warp_svc_dropin
+
+- name: Enable and start the WARP reachability timer
+  ansible.builtin.systemd_service:
+    name: warp-openbao-reachability.timer
+    enabled: true
+    daemon_reload: true
+    state: started
+
 - name: Enable and start the WARP reachability unit
   ansible.builtin.systemd_service:
     name: warp-openbao-reachability.service
     enabled: true
-    daemon_reload: true
-    state: >-
-      {{ 'restarted'
-         if (openbao_warp_helper is changed or openbao_warp_unit is changed)
-         else 'started' }}
+    state: restarted

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the OpenBao-rendered {{ item.name }} environment file
+
+[Path]
+PathChanged={{ item.source }}
+Unit=openbao-extra-env-sync-{{ item.name }}.service
+
+[Install]
+WantedBy=multi-user.target

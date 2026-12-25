@@ -2,11 +2,12 @@
 # alma-bootc in-image systemd agent enrollment contract.
 #
 # The image owns the units (openbao-agent@<instance>.service,
-# openbao-cert-install@<instance>.service/.path), the agent user, the config
-# ({{ openbao_agent_inimage_config_dir }}/agent.hcl), the host identity helper
-# (/usr/libexec/openbao/host-identity -> {{ openbao_agent_inimage_identity_file }})
-# and the certificate installer. Ansible only delivers AppRole credentials
-# into the contract paths, preserving their ownership/modes.
+# openbao-cert-install@<instance>.service/.path), the agent user, the host
+# identity helper (/usr/libexec/openbao/host-identity ->
+# {{ openbao_agent_inimage_identity_file }}), the certificate installer and
+# the root-anchor installation. Ansible delivers the AppRole credentials,
+# the agent configuration and templates, retires the legacy container agent
+# on this host and starts the image units.
 - name: Look up the in-image OpenBao agent user
   ansible.builtin.getent:
     database: passwd
@@ -21,25 +22,90 @@
       - openbao_agent_inimage_user in openbao_agent_inimage_user_lookup.ansible_facts.getent_passwd
     fail_msg: >-
       The in-image agent user {{ openbao_agent_inimage_user }} does not exist.
-      The alma-bootc agent units/paths are not landed on this host yet; keep
+      The alma-bootc agent units/paths are not landed on this host; keep
       openbao_agent_layout=container until they are.
     quiet: true
 
-- name: Ensure the in-image agent credential directory exists
+- name: Ensure the in-image agent directories exist
   ansible.builtin.file:
-    path: "{{ openbao_agent_inimage_state_dir }}"
+    path: "{{ item.path }}"
     state: directory
-    owner: root
-    group: "{{ openbao_agent_inimage_user }}"
-    mode: "0750"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ openbao_agent_inimage_state_dir }}"
+      owner: root
+      group: "{{ openbao_agent_inimage_user }}"
+      mode: "0750"
+    - path: "{{ openbao_agent_inimage_staging_dir }}"
+      owner: "{{ openbao_agent_inimage_user }}"
+      group: "{{ openbao_agent_inimage_user }}"
+      mode: "0700"
+    - path: "{{ openbao_agent_inimage_config_dir }}"
+      owner: root
+      group: "{{ openbao_agent_inimage_user }}"
+      mode: "0750"
+    - path: "{{ openbao_agent_inimage_templates_dir }}"
+      owner: root
+      group: "{{ openbao_agent_inimage_user }}"
+      mode: "0750"
+    - path: "{{ openbao_agent_inimage_rendered_dir }}"
+      owner: "{{ openbao_agent_inimage_user }}"
+      group: "{{ openbao_agent_inimage_user }}"
+      mode: "0750"
+  loop_control:
+    label: "{{ item.path }}"
 
-- name: Ensure the in-image agent staging directory exists
-  ansible.builtin.file:
-    path: "{{ openbao_agent_inimage_staging_dir }}"
-    state: directory
+- name: Install the in-image agent bootstrap CA
+  ansible.builtin.copy:
+    src: "{{ openbao_agent_ca_cert_src }}"
+    dest: "{{ openbao_agent_inimage_config_dir }}/bootstrap-ca.pem"
     owner: root
     group: "{{ openbao_agent_inimage_user }}"
-    mode: "0750"
+    mode: "0640"
+  when: openbao_agent_ca_cert_src | default('') | length > 0
+  register: openbao_agent_inimage_ca_file
+
+- name: Install the in-image SSH user CA template
+  ansible.builtin.copy:
+    src: files/services/openbao/config/templates/ssh-user-ca.ctmpl
+    dest: "{{ openbao_agent_inimage_templates_dir }}/ssh-user-ca.ctmpl"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  register: openbao_agent_inimage_ssh_template
+
+- name: Install the in-image root CA template
+  ansible.builtin.copy:
+    src: files/services/openbao/config/templates/root-ca.ctmpl
+    dest: "{{ openbao_agent_inimage_templates_dir }}/root-ca.ctmpl"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  register: openbao_agent_inimage_root_template
+
+- name: Install the in-image host certificate template
+  ansible.builtin.template:
+    src: files/services/openbao/config/templates/host-cert-staging.ctmpl
+    dest: "{{ openbao_agent_inimage_templates_dir }}/host-cert-staging.ctmpl"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  when: openbao_agent_pki_enabled | default(false) | bool
+  register: openbao_agent_inimage_cert_template
+
+- name: Install in-image extra agent templates
+  ansible.builtin.copy:
+    src: "files/services/openbao/config/templates/{{ item.source | basename }}"
+    dest: "{{ openbao_agent_inimage_templates_dir }}/{{ item.source | basename }}"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  loop: "{{ openbao_agent_extra_templates | default([]) }}"
+  loop_control:
+    label: "{{ item.source }}"
+  register: openbao_agent_inimage_extra_templates
 
 - name: Write the in-image AppRole role ID
   ansible.builtin.copy:
@@ -63,44 +129,149 @@
   no_log: true
   register: openbao_agent_secret_id_file_write
 
-- name: Check whether the in-image agent unit is loaded
+- name: Render the in-image OpenBao agent configuration
+  ansible.builtin.template:
+    src: files/services/openbao/config/agent.hcl
+    dest: "{{ openbao_agent_inimage_config_dir }}/agent.hcl"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  register: openbao_agent_inimage_config
+
+- name: Retire the legacy container OpenBao agent
+  ansible.builtin.include_tasks: files/services/openbao/tasks/retire-agent-container.yaml
+
+- name: Ensure systemd drop-in directories for in-image OpenBao units exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/systemd/system/openbao-host-identity.service.d
+    - /etc/systemd/system/openbao-container-trust.path.d
+    - "/etc/systemd/system/openbao-cert-install@{{ openbao_agent_inimage_instance }}.path.d"
+
+# The alma-bootc host-identity unit is triggered by the NetworkManager
+# dispatcher on every network event at boot; rapid restarts hit the default
+# start limit and leave the unit failed. Removing the limit keeps it working.
+- name: Prevent the boot-time start-limit failure on openbao-host-identity.service
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ansible-deploy openbao).
+      # The alma-bootc NetworkManager dispatcher can trigger many rapid
+      # restarts during boot; do not fail the unit on the start limit.
+      [Unit]
+      StartLimitIntervalSec=0
+    dest: /etc/systemd/system/openbao-host-identity.service.d/10-start-limit.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_host_identity_start_limit
+
+# The alma-bootc openbao-container-trust.path sets PathExists= as well as
+# PathChanged=. A oneshot service becomes inactive immediately, so PathExists
+# re-triggers it forever and hits the start limit. Keep only PathChanged=.
+- name: Keep openbao-container-trust.path on PathChanged only
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ansible-deploy openbao).
+      # The alma-bootc unit's PathExists= re-triggers the oneshot service in a
+      # tight loop; watch the generated CA bundle for changes instead.
+      [Path]
+      PathExists=
+      PathChanged=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+    dest: /etc/systemd/system/openbao-container-trust.path.d/10-path-changed-only.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_container_trust_path_dropin
+
+# Same PathExists= loop as container-trust: once the agent stages files, the
+# image's openbao-cert-install@host.path re-triggers the oneshot continuously.
+- name: Keep openbao-cert-install@host.path on PathChanged only
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ansible-deploy openbao).
+      # The alma-bootc unit's PathExists= re-triggers the oneshot service in a
+      # tight loop once staging files exist; watch them for changes instead.
+      [Path]
+      PathExists=
+      PathChanged={{ openbao_agent_inimage_staging_dir }}/bundle.pem
+      PathChanged={{ openbao_agent_inimage_staging_dir }}/root-ca.pem
+    dest: "/etc/systemd/system/openbao-cert-install@{{ openbao_agent_inimage_instance }}.path.d/10-path-changed-only.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_cert_install_path_dropin
+
+- name: Reload systemd after installing the in-image unit drop-ins
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - openbao_host_identity_start_limit is changed or
+      openbao_container_trust_path_dropin is changed or
+      openbao_cert_install_path_dropin is changed
+
+- name: Reset failed in-image OpenBao units before enrollment
   ansible.builtin.command:
     argv:
       - systemctl
-      - show
-      - "-p"
-      - LoadState
-      - "--value"
+      - reset-failed
+      - openbao-host-identity.service
+      - openbao-container-trust.service
+      - openbao-container-trust.path
       - "openbao-agent@{{ openbao_agent_inimage_instance }}.service"
-  register: openbao_agent_inimage_unit_state
-  changed_when: false
-  failed_when: false
-
-- name: Check whether the in-image certificate installer path unit is loaded
-  ansible.builtin.command:
-    argv:
-      - systemctl
-      - show
-      - "-p"
-      - LoadState
-      - "--value"
+      - "openbao-cert-install@{{ openbao_agent_inimage_instance }}.service"
       - "openbao-cert-install@{{ openbao_agent_inimage_instance }}.path"
-  register: openbao_agent_inimage_cert_unit_state
   changed_when: false
   failed_when: false
 
-- name: Restart the in-image OpenBao agent after credential changes
+- name: Ensure the in-image host identity unit ran
+  ansible.builtin.systemd_service:
+    name: openbao-host-identity.service
+    enabled: true
+    state: started
+
+- name: Ensure the in-image container trust publisher ran
+  ansible.builtin.systemd_service:
+    name: openbao-container-trust.service
+    enabled: true
+    state: started
+
+- name: Ensure the in-image container trust watcher is active
+  ansible.builtin.systemd_service:
+    name: openbao-container-trust.path
+    enabled: true
+    state: >-
+      {{ 'restarted' if openbao_container_trust_path_dropin is changed
+         else 'started' }}
+
+- name: Remember whether the in-image agent must be restarted
+  ansible.builtin.set_fact:
+    openbao_agent_inimage_restart_needed: >-
+      {{ openbao_agent_inimage_ca_file is changed or
+         openbao_agent_inimage_ssh_template is changed or
+         openbao_agent_inimage_root_template is changed or
+         (openbao_agent_inimage_cert_template is defined and openbao_agent_inimage_cert_template is changed) or
+         (openbao_agent_inimage_extra_templates is defined and openbao_agent_inimage_extra_templates is changed) or
+         openbao_agent_role_id_file_write is changed or
+         openbao_agent_secret_id_file_write is changed or
+         openbao_agent_inimage_config is changed }}
+
+- name: Enable and start the in-image OpenBao agent
   ansible.builtin.systemd_service:
     name: "openbao-agent@{{ openbao_agent_inimage_instance }}.service"
-    state: restarted
-  when:
-    - (openbao_agent_role_id_file_write is changed) or (openbao_agent_secret_id_file_write is changed)
-    - openbao_agent_inimage_unit_state.stdout | default('') | trim == 'loaded'
+    enabled: true
+    state: >-
+      {{ 'restarted' if openbao_agent_inimage_restart_needed | bool
+         else 'started' }}
 
-- name: Restart the in-image certificate installer path after credential changes
+- name: Enable and start the in-image certificate installer path
   ansible.builtin.systemd_service:
     name: "openbao-cert-install@{{ openbao_agent_inimage_instance }}.path"
-    state: restarted
-  when:
-    - (openbao_agent_role_id_file_write is changed) or (openbao_agent_secret_id_file_write is changed)
-    - openbao_agent_inimage_cert_unit_state.stdout | default('') | trim == 'loaded'
+    enabled: true
+    state: >-
+      {{ 'restarted' if openbao_cert_install_path_dropin is changed
+         else 'started' }}
