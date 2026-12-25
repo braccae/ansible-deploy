@@ -11,6 +11,12 @@ Exec=serve
 Volume=%h/appdata/matrix/ntfy/config/server.yml:/etc/ntfy/server.yml:ro,z
 Volume=%h/appdata/matrix/ntfy/data:/var/cache/ntfy:z
 
+HealthCmd=["/usr/bin/wget","-q","-O","/dev/null","http://127.0.0.1:8085/v1/health"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+
 [Service]
 Restart=always
 

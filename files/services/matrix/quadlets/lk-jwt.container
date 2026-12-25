@@ -19,6 +19,14 @@ Environment=LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS=60
 Secret=matrix_livekit_key,type=env,target=LIVEKIT_KEY
 Secret=matrix_livekit_secret,type=env,target=LIVEKIT_SECRET
 
+# The image has no shell. The trailing empty argument keeps Podman from
+# turning a one-element array into CMD-SHELL (which would need /bin/sh).
+HealthCmd=["/lk-jwt-service-healthcheck",""]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+
 [Service]
 Restart=always
 

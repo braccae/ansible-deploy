@@ -17,6 +17,12 @@ Environment=UID=0
 Environment=GID=0
 Environment=TZ=UTC
 
+HealthCmd=["/usr/bin/wget","-q","-O","/dev/null","http://127.0.0.1:29316/_matrix/maubot/"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
 [Service]
 # The first start copies the example config and exits 0 on purpose. Do not
 # restart on that clean exit; it would loop until systemd gives up.

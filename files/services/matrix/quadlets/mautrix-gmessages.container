@@ -15,6 +15,12 @@ Environment=UID=0
 Environment=GID=0
 Volume=%h/appdata/matrix/gmessages:/data:z
 
+HealthCmd=["/usr/bin/curl","-fsS","-o","/dev/null","http://127.0.0.1:29336/_matrix/mau/live"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+
 [Service]
 Restart=always
 

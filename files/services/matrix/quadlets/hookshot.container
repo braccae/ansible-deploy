@@ -1,6 +1,6 @@
 [Unit]
 Description=Matrix Hookshot bridge (feeds, generic webhooks, widgets)
-After=matrix-pod.service continuwuity.service
+After=matrix-pod.service
 Requires=matrix-pod.service
 
 [Container]
@@ -15,6 +15,14 @@ Volume=%h/appdata/matrix/hookshot:/data:z
 
 # The appservice listener (9993) is pod-local. Webhooks (9000) and widgets
 # (9002) are published by matrix.pod on host loopback and reached via Caddy.
+
+# The image has no curl or wget; use node's built-in http client to check the
+# appservice listener.
+HealthCmd=["/usr/local/bin/node","-e","require('http').get('http://127.0.0.1:9993/',r=>process.exit(r.statusCode?0:1)).on('error',()=>process.exit(1))"]
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=15s
 
 [Service]
 Restart=always
