@@ -1,8 +1,6 @@
 [Unit]
 Description=PostgreSQL Central Database
 # Requires=postgres.socket
-After=multi-user.target
-Restart=always
 
 [Service]
 ExecStartPre=systemd-tmpfiles --create --prefix=/tmp/borgmatic

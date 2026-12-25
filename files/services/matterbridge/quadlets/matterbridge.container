@@ -1,7 +1,6 @@
 [Unit]
 Description=MatterBridge Service
 After=podman-user-wait-network-online.service
-Restart=always
 
 [Container]
 ContainerName=matterbridge

@@ -1,7 +1,5 @@
 [Unit]
 Description=Backrest Restic Backups
-After=multi-user.target
-Restart=always
 
 [Container]
 Image=docker.io/garethgeorge/backrest:latest
