@@ -1,0 +1,544 @@
+---
+# Configures the OpenBao host PKI.
+#
+# The root CA is generated offline on the automation host (root-only directory)
+# and never stored in OpenBao. OpenBao holds only the intermediate CA inside the
+# dedicated pki-host mount; this play generates its key inside OpenBao, exports
+# only the CSR, signs it with the offline root and imports the signed cert back.
+#
+# Idempotent and gated: re-runs never regenerate an existing root or overwrite an
+# existing intermediate. Requires openbao_token (root/sudo, never committed).
+- name: Require an OpenBao token for PKI
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_configure | default(false) | bool
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_pki_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Look up the OpenBao service user for PKI
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_pki_passwd
+
+- name: Remember the OpenBao service user IDs for PKI
+  ansible.builtin.set_fact:
+    openbao_uid: >-
+      {{ openbao_pki_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+    openbao_gid: >-
+      {{ openbao_pki_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][2] }}
+
+- name: Check the offline root CA helper on the automation host
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+  delegate_to: localhost
+  become: false
+  register: openbao_pki_offline_helper
+
+- name: Require the offline root CA helper
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_offline_helper.stat.exists
+    fail_msg: >-
+      {{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh
+      is missing.
+    quiet: true
+
+- name: Read the mounted secrets engines for PKI
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for PKI
+  ansible.builtin.set_fact:
+    openbao_pki_mounts_current: "{{ openbao_pki_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible PKI mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_pki_mount ~ '/') not in openbao_pki_mounts_current or
+        openbao_pki_mounts_current[openbao_pki_mount ~ '/'].type == 'pki'
+    fail_msg: "The existing {{ openbao_pki_mount }}/ mount is not a PKI secrets engine."
+    quiet: true
+
+- name: Enable the host PKI mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_pki_mount }}"
+      - "-max-lease-ttl={{ openbao_pki_max_lease_ttl }}"
+      - pki
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_mount ~ '/') not in openbao_pki_mounts_current
+  changed_when: true
+  no_log: true
+
+- name: Tune the host PKI mount maximum lease TTL
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - tune
+      - "-max-lease-ttl={{ openbao_pki_max_lease_ttl }}"
+      - "{{ openbao_pki_mount }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    (openbao_pki_mount ~ '/') in openbao_pki_mounts_current and
+    ((openbao_pki_mounts_current[openbao_pki_mount ~ '/'].config.max_lease_ttl | default(0))
+     != openbao_pki_max_lease_ttl_seconds)
+  changed_when: true
+  no_log: true
+
+- name: Read the host intermediate CA certificate
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -field=certificate
+      - "{{ openbao_pki_mount }}/cert/ca"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_intermediate_ca
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Decide whether the intermediate CA exists
+  ansible.builtin.set_fact:
+    openbao_pki_intermediate_missing: >-
+      {{ openbao_pki_intermediate_ca.rc != 0 or
+         openbao_pki_intermediate_ca.stdout | trim | length == 0 }}
+
+- name: Ensure the offline root CA exists
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - ensure-root
+  delegate_to: localhost
+  become: true
+  environment:
+    OPENBAO_PKI_ROOT_DAYS: "{{ openbao_pki_root_days }}"
+    OPENBAO_PKI_INTERMEDIATE_DAYS: "{{ openbao_pki_intermediate_days }}"
+  when: openbao_pki_intermediate_missing | bool
+  changed_when: false
+
+- name: Read the offline root CA certificate
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - show-root-cert
+  delegate_to: localhost
+  become: true
+  register: openbao_pki_root_cert_offline
+  changed_when: false
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Generate the intermediate CA key and CSR inside OpenBao
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -field=csr
+      - "{{ openbao_pki_mount }}/intermediate/generate/internal"
+      - "common_name={{ openbao_pki_intermediate_common_name }}"
+      - "ttl={{ openbao_pki_intermediate_ttl }}"
+      - key_type=ec
+      - key_bits=256
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_csr
+  changed_when: true
+  no_log: true
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Save the intermediate CSR on the server
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_csr.stdout }}\n"
+    dest: "{{ openbao_pki_csr_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Sign the intermediate CSR with the offline root CA
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - sign-intermediate
+      - "-"
+    stdin: "{{ openbao_pki_csr.stdout }}"
+  delegate_to: localhost
+  become: true
+  environment:
+    OPENBAO_PKI_ROOT_DAYS: "{{ openbao_pki_root_days }}"
+    OPENBAO_PKI_INTERMEDIATE_DAYS: "{{ openbao_pki_intermediate_days }}"
+  register: openbao_pki_signed_intermediate
+  changed_when: true
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Save the signed intermediate certificate on the server
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_signed_intermediate.stdout }}\n"
+    dest: "{{ openbao_pki_intermediate_cert_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Import the signed intermediate certificate into OpenBao
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_mount }}/intermediate/set-signed"
+      - "certificate=@/openbao/config/{{ openbao_pki_intermediate_cert_server_path | basename }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_intermediate_missing | bool
+  changed_when: true
+  no_log: true
+
+- name: Remember the generated root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_root_cert_pem: "{{ openbao_pki_root_cert_offline.stdout | trim }}"
+  when: openbao_pki_intermediate_missing | bool
+
+- name: Check the committed root CA certificate
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/files/services/openbao/config/pki-root-ca.pem"
+  delegate_to: localhost
+  become: false
+  register: openbao_pki_repo_root_cert
+  when: not (openbao_pki_intermediate_missing | bool)
+
+- name: Read the committed root CA certificate
+  ansible.builtin.slurp:
+    src: "{{ playbook_dir }}/files/services/openbao/config/pki-root-ca.pem"
+  delegate_to: localhost
+  become: false
+  register: openbao_pki_repo_root_cert_content
+  when:
+    - not (openbao_pki_intermediate_missing | bool)
+    - openbao_pki_repo_root_cert.stat.exists
+
+- name: Remember the committed root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_root_cert_pem: "{{ openbao_pki_repo_root_cert_content.content | b64decode | trim }}"
+  when:
+    - not (openbao_pki_intermediate_missing | bool)
+    - openbao_pki_repo_root_cert.stat.exists
+
+- name: Read the offline root CA certificate for an existing intermediate
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - show-root-cert
+  delegate_to: localhost
+  become: true
+  register: openbao_pki_root_cert_existing
+  changed_when: false
+  when:
+    - not (openbao_pki_intermediate_missing | bool)
+    - not openbao_pki_repo_root_cert.stat.exists
+
+- name: Remember the offline root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_root_cert_pem: "{{ openbao_pki_root_cert_existing.stdout | trim }}"
+  when:
+    - not (openbao_pki_intermediate_missing | bool)
+    - not openbao_pki_repo_root_cert.stat.exists
+
+- name: Publish the root CA certificate on the server
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_root_cert_pem }}\n"
+    dest: "{{ openbao_pki_root_ca_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Ensure the KV v2 mount exists for the root CA certificate
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - -path=kv
+      - -version=2
+      - kv
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "'kv/' not in openbao_pki_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current root CA certificate from KV
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "kv/{{ openbao_pki_root_ca_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_kv_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current KV root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_kv_cert_current: >-
+      {{ ((openbao_pki_kv_current.stdout | from_json).data.data[openbao_pki_root_ca_kv_key] | default(''))
+         if openbao_pki_kv_current.rc == 0 else '' }}
+
+- name: Publish the root CA certificate in KV
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - put
+      - "kv/{{ openbao_pki_root_ca_kv_path }}"
+      - "{{ openbao_pki_root_ca_kv_key }}=@/openbao/config/{{ openbao_pki_root_ca_server_path | basename }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_pki_kv_current.rc != 0 or
+    (openbao_pki_kv_cert_current | trim) != (openbao_pki_root_cert_pem | trim)
+  changed_when: true
+  no_log: true
+
+- name: Read the host PKI URL configuration
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_mount }}/config/urls"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_urls_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current PKI URL configuration
+  ansible.builtin.set_fact:
+    openbao_pki_urls_data: >-
+      {{ ((openbao_pki_urls_current.stdout | from_json).data | default({}))
+         if openbao_pki_urls_current.rc == 0 else {} }}
+
+- name: Decide whether the host PKI URL configuration needs updating
+  ansible.builtin.set_fact:
+    openbao_pki_urls_needs_update: >-
+      {{ openbao_pki_urls_current.rc != 0 or
+         (openbao_pki_urls_data.issuing_certificates | default([]))
+         != [openbao_pki_url_issuing_certificate] or
+         (openbao_pki_urls_data.crl_distribution_points | default([]))
+         != [openbao_pki_url_crl_distribution_points] }}
+
+- name: Configure the host PKI URLs
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_mount }}/config/urls"
+      - "issuing_certificates={{ openbao_pki_url_issuing_certificate }}"
+      - "crl_distribution_points={{ openbao_pki_url_crl_distribution_points }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_urls_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Read the host PKI CRL configuration
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_mount }}/config/crl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_crl_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current PKI CRL configuration
+  ansible.builtin.set_fact:
+    openbao_pki_crl_data: >-
+      {{ ((openbao_pki_crl_current.stdout | from_json).data | default({}))
+         if openbao_pki_crl_current.rc == 0 else {} }}
+
+- name: Decide whether the host PKI CRL configuration needs updating
+  ansible.builtin.set_fact:
+    openbao_pki_crl_needs_update: >-
+      {{ openbao_pki_crl_current.rc != 0 or
+         (openbao_pki_crl_data.disable | default(false) | bool) or
+         (openbao_pki_crl_data.expiry | default('')) not in
+         [openbao_pki_crl_expiry, openbao_pki_crl_expiry ~ '0m0s',
+          openbao_pki_crl_expiry_seconds ~ ''] }}
+
+- name: Configure the host PKI CRL
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_mount }}/config/crl"
+      - "expiry={{ openbao_pki_crl_expiry }}"
+      - disable=false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_crl_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Ensure the OpenBao policy directory exists for PKI
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Detect OpenBao agent host DNS names
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - >-
+        printf '%s\n%s\n%s\n' "$(hostname -f 2>/dev/null || hostname)"
+        "$(hostname -s 2>/dev/null || hostname)"
+        "$(hostname -A 2>/dev/null || true)"
+  delegate_to: "{{ item }}"
+  become: false
+  changed_when: false
+  register: openbao_pki_host_name_probe
+  loop: "{{ groups['openbao_agent'] }}"
+
+- name: Configure each OpenBao agent host's PKI identity
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki-host.yaml
+  loop: "{{ groups['openbao_agent'] }}"
+  loop_control:
+    loop_var: openbao_pki_host
+    label: "{{ openbao_pki_host }}"

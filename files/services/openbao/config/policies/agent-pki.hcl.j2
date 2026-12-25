@@ -1,0 +1,10 @@
+# Minimal policy for one host's OpenBao agent: it may only issue its own
+# host certificate role, and read the public root CA certificate from KV.
+# It cannot mint another host's certificate.
+path "{{ openbao_pki_mount }}/issue/{{ openbao_pki_host_role }}" {
+  capabilities = ["update"]
+}
+
+path "kv/data/{{ openbao_pki_root_ca_kv_path }}" {
+  capabilities = ["read"]
+}

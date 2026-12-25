@@ -1,0 +1,339 @@
+---
+# Configures one host's PKI identity:
+#   * role host-<host> limited to the host's auto-detected DNS names
+#   * policy openbao-agent-pki-<host> (issue that role + read root CA in KV)
+#   * attaches the policy to the host's existing AppRole token_policies
+- name: Find the detected DNS names for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_host_probe: >-
+      {{ openbao_pki_host_name_probe.results |
+         selectattr('item', 'equalto', openbao_pki_host) | list | first }}
+
+- name: Build the allowed DNS names for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_host_short_name: >-
+      {{ openbao_pki_host_probe.stdout.split('\n')[1] | default(openbao_pki_host) | trim }}
+    openbao_pki_host_dns_names: >-
+      {%- set lines = openbao_pki_host_probe.stdout.split('\n') -%}
+      {%- set names = [] -%}
+      {%- for line in lines -%}
+        {%- for name in line.split() -%}
+          {%- set _ = names.append(name.strip().rstrip('.')) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ names | reject('equalto', '') | unique | list }}
+
+- name: Require at least one DNS name for {{ openbao_pki_host }}
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_host_dns_names | length > 0
+    fail_msg: "Could not detect DNS names for {{ openbao_pki_host }}."
+    quiet: true
+
+- name: Require the inventory name to match the host short name for {{ openbao_pki_host }}
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_host_short_name == openbao_pki_host
+    fail_msg: >-
+      Inventory host {{ openbao_pki_host }} does not match the detected short
+      hostname {{ openbao_pki_host_short_name }}; the in-image PKI role
+      convention is host-<short hostname>.
+    quiet: true
+
+- name: Set the PKI role and policy names for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_host_role: "{{ openbao_pki_host_role_prefix }}{{ openbao_pki_host }}"
+    openbao_pki_host_policy: "{{ openbao_pki_policy_prefix }}{{ openbao_pki_host }}"
+    openbao_approle_role_name: >-
+      {{ openbao_agent_approle_role_overrides[openbao_pki_host] |
+         default(openbao_agent_approle_role_prefix ~ '-' ~ openbao_pki_host) }}
+
+- name: Render the policy for {{ openbao_pki_host }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/agent-pki.hcl.j2
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_pki_host_policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_pki_host_policy_file
+
+- name: Read the rendered policy for {{ openbao_pki_host }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_pki_host_policy }}.hcl"
+  register: openbao_pki_host_policy_content
+
+- name: Read the current policy for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_pki_host_policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_host_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the policy for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_pki_host_policy }}"
+      - "/openbao/config/policies/{{ openbao_pki_host_policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_pki_host_policy_current.rc != 0 or
+    (openbao_pki_host_policy_current.stdout | trim) !=
+    (openbao_pki_host_policy_content.content | b64decode | trim)
+  changed_when: true
+  no_log: true
+
+- name: Read the current PKI role for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_mount }}/roles/{{ openbao_pki_host_role }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_host_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current PKI role for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_host_role_data: >-
+      {{ (openbao_pki_host_role_current.stdout | from_json).data
+         if openbao_pki_host_role_current.rc == 0 else {} }}
+
+- name: Decide whether the PKI role needs updating for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_host_role_needs_update: >-
+      {{ openbao_pki_host_role_current.rc != 0 or
+         ((openbao_pki_host_role_data.allowed_domains | default([]) | sort) !=
+          (openbao_pki_host_dns_names | sort)) or
+         not (openbao_pki_host_role_data.allow_bare_domains | default(false) | bool) or
+         (openbao_pki_host_role_data.allow_subdomains | default(true) | bool) or
+         (openbao_pki_host_role_data.allow_glob_domains | default(true) | bool) or
+         (openbao_pki_host_role_data.allow_any_name | default(true) | bool) or
+         (openbao_pki_host_role_data.allow_wildcard_certificates | default(true) | bool) or
+         not (openbao_pki_host_role_data.allow_ip_sans | default(false) | bool) or
+         (openbao_pki_host_role_data.allow_localhost | default(true) | bool) or
+         (openbao_pki_host_role_data.enforce_hostnames | default(true) | bool) or
+         not (openbao_pki_host_role_data.server_flag | default(false) | bool) or
+         not (openbao_pki_host_role_data.client_flag | default(false) | bool) or
+         (openbao_pki_host_role_data.code_signing_flag | default(true) | bool) or
+         (openbao_pki_host_role_data.email_protection_flag | default(true) | bool) or
+         not (openbao_pki_host_role_data.no_store | default(false) | bool) or
+         (openbao_pki_host_role_data.generate_lease | default(true) | bool) or
+         (openbao_pki_host_role_data.key_type | default('')) != 'ec' or
+         (openbao_pki_host_role_data.key_bits | default(0)) != 256 or
+         (openbao_pki_host_role_data.key_usage | default([]) | sort) != ['DigitalSignature'] or
+         (openbao_pki_host_role_data.ext_key_usage | default([]) | sort) != ['ClientAuth', 'ServerAuth'] or
+         not (openbao_pki_host_role_data.require_cn | default(false) | bool) or
+         (openbao_pki_host_role_data.ttl | default(0)) != openbao_pki_leaf_ttl_seconds or
+         (openbao_pki_host_role_data.max_ttl | default(0)) != openbao_pki_leaf_max_ttl_seconds }}
+
+- name: Write the PKI role for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_mount }}/roles/{{ openbao_pki_host_role }}"
+      - "allowed_domains={{ openbao_pki_host_dns_names | join(',') }}"
+      - allow_bare_domains=true
+      - allow_subdomains=false
+      - allow_glob_domains=false
+      - allow_any_name=false
+      - allow_wildcard_certificates=false
+      - allow_ip_sans=true
+      - allow_localhost=false
+      - enforce_hostnames=false
+      - server_flag=true
+      - client_flag=true
+      - code_signing_flag=false
+      - email_protection_flag=false
+      - key_type=ec
+      - key_bits=256
+      - key_usage=DigitalSignature
+      - ext_key_usage=ServerAuth,ClientAuth
+      - no_store=true
+      - generate_lease=false
+      - require_cn=true
+      - "ttl={{ openbao_pki_leaf_ttl }}"
+      - "max_ttl={{ openbao_pki_leaf_max_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_host_role_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Read the AppRole for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/approle/role/{{ openbao_approle_role_name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_approle_role
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Create the AppRole when missing for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}"
+      - token_policies=openbao-agent-ssh-ca
+      - token_no_default_policy=true
+      - token_ttl=1h
+      - token_max_ttl=4h
+      - secret_id_ttl=0
+      - secret_id_num_uses=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_approle_role.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Remember the AppRole settings for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_approle_role_data: >-
+      {{ (openbao_pki_approle_role.stdout | from_json).data
+         if openbao_pki_approle_role.rc == 0
+         else {'token_policies': ['openbao-agent-ssh-ca'],
+               'secret_id_num_uses': 0,
+               'secret_id_ttl': 0} }}
+
+- name: Ensure the AppRole secret ID is reusable for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}/secret-id-num-uses"
+      - secret_id_num_uses=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_approle_role_data.secret_id_num_uses | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
+- name: Ensure the AppRole secret ID does not expire for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}/secret-id-ttl"
+      - secret_id_ttl=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_approle_role_data.secret_id_ttl | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
+- name: Remember the AppRole policies for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_approle_policies_current: >-
+      {{ openbao_pki_approle_role_data.token_policies | default([]) }}
+
+- name: Decide whether the AppRole needs the PKI policy for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_approle_policies_desired: >-
+      {{ (openbao_pki_approle_policies_current + [openbao_pki_host_policy]) |
+         unique | list }}
+
+- name: Attach the PKI policy to the AppRole for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}/policies"
+      - "policies={{ openbao_pki_approle_policies_desired | join(',') }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_host_policy not in openbao_pki_approle_policies_current
+  changed_when: true
+  no_log: true

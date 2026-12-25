@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh the OpenBao agent host identity file
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=openbao-agent-identity.service
+
+[Install]
+WantedBy=timers.target

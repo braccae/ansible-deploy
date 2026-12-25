@@ -1,0 +1,29 @@
+---
+# Installs the public OpenBao PKI root CA as a system trust anchor on
+# non-bootc hosts (ping). Bootc hosts get the root CA at runtime from
+# kv/homelab/pki/root-ca through the in-image agent installer; this play
+# deliberately does not touch the bootc image or current listener CA.
+- name: Resolve the OpenBao PKI root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_root_cert_resolved: >-
+      {{ hostvars['the-freezer']['openbao_pki_root_cert_pem'] | default('') or
+         lookup('ansible.builtin.file',
+                playbook_dir ~ '/files/services/openbao/config/pki-root-ca.pem') }}
+
+- name: Ensure the CA trust anchor directory exists
+  ansible.builtin.file:
+    path: /etc/pki/ca-trust/source/anchors
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao PKI root CA trust anchor
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_root_cert_resolved }}\n"
+    dest: /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_pki_root_anchor
+  notify: Update the system CA trust store

@@ -19,6 +19,10 @@
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
 #   openbao_plugins                   external auth plugin OCI images (ldap, radius)
 #   openbao_backup_enabled           install the Raft snapshot -> Borg config
+#   openbao_pki_configure            configure the host PKI (offline root, intermediate in pki-host)
+#   openbao_agent_pki_enabled        install the per-host PKI template in the agent
+#   openbao_approle_enroll           ensure agent AppRoles and mint secret IDs when needed
+#   openbao_approle_rotate_secret_ids mint new AppRole secret IDs and deliver them
 #
 # Secrets are never playbook variable values: the seal key is a root-only file
 # on the target host (openbao_seal_provision_key_file), the PostgreSQL URL and
@@ -311,6 +315,53 @@
     openbao_warp_reachability_enabled: false
     openbao_warp_peer: 10.16.0.174
     openbao_warp_port: 8200
+    # Host PKI. The offline root CA key/cert lives only on the automation host
+    # (root-only, never committed or printed); OpenBao holds the host
+    # intermediate CA in its own pki-host mount. Gated so a re-run never
+    # re-keys or overwrites the existing root/intermediate. See README.md.
+    openbao_pki_configure: true
+    openbao_pki_mount: pki-host
+    openbao_pki_max_lease_ttl: 26280h
+    openbao_pki_max_lease_ttl_seconds: 94608000
+    openbao_pki_intermediate_common_name: homelab-openbao-host-intermediate-ca
+    openbao_pki_intermediate_ttl: 26280h
+    openbao_pki_root_dir: /root/openbao-seal-backup/pki
+    openbao_pki_root_days: 3650
+    openbao_pki_intermediate_days: 1095
+    openbao_pki_root_ca_server_path: "{{ openbao_server_root }}/config/pki-root-ca.pem"
+    openbao_pki_csr_server_path: "{{ openbao_server_root }}/config/pki-host-intermediate.csr"
+    openbao_pki_intermediate_cert_server_path: "{{ openbao_server_root }}/config/pki-host-intermediate.crt"
+    openbao_api_base_url: https://openbao.mesh.homelabb.cc/v1
+    openbao_pki_url_issuing_certificate: "{{ openbao_api_base_url }}/{{ openbao_pki_mount }}/ca"
+    openbao_pki_url_crl_distribution_points: "{{ openbao_api_base_url }}/{{ openbao_pki_mount }}/crl"
+    openbao_pki_crl_expiry: 72h
+    openbao_pki_crl_expiry_seconds: 259200
+    openbao_pki_root_ca_kv_path: homelab/pki/root-ca
+    openbao_pki_root_ca_kv_key: certificate
+    # Leaf certificates. The agent receives these SANs from its host-detected
+    # identity file; the host role is limited to the same names.
+    openbao_pki_leaf_ttl: 168h
+    openbao_pki_leaf_ttl_seconds: 604800
+    openbao_pki_leaf_max_ttl: 720h
+    openbao_pki_leaf_max_ttl_seconds: 2592000
+    openbao_pki_host_role_prefix: "host-"
+    openbao_pki_policy_prefix: "openbao-agent-pki-"
+    # Per-host AppRole names: the-freezer keeps openbao-agent; the others are
+    # openbao-agent-<host>. Existing token_policies are preserved; the PKI
+    # policy is appended.
+    openbao_agent_approle_role_prefix: openbao-agent
+    openbao_agent_approle_role_overrides:
+      the-freezer: openbao-agent
+    openbao_approle_enroll: true
+    openbao_approle_rotate_secret_ids: false
+    # Agent layout: "container" is the live rootless quadlet under vault;
+    # "inimage" is the alma-bootc systemd contract (openbao-agent@host etc.).
+    openbao_agent_layout: container
+    openbao_agent_inimage_instance: host
+    openbao_agent_inimage_state_dir: "/var/lib/openbao/{{ openbao_agent_inimage_instance }}"
+    openbao_agent_credentials_dir: >-
+      {{ openbao_agent_inimage_state_dir if openbao_agent_layout == 'inimage'
+         else (openbao_user_home ~ '/openbao-agent') }}
   tasks:
     - name: Install the OpenBao server
       when: openbao_server_enabled | bool
@@ -362,6 +413,14 @@
       when: openbao_authentik_radius_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-radius.yaml
 
+    - name: Configure the OpenBao host PKI
+      when: openbao_pki_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki.yaml
+
+    - name: Enroll OpenBao agent AppRoles
+      when: openbao_approle_enroll | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/enroll-approle.yaml
+
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus ping: ping gets no baseline, only the agent.
   hosts: openbao_agent
@@ -375,16 +434,60 @@
     # the old range and collides with auth.)
     openbao_subid_start: 2802000
     openbao_subid_count: 65536
+    openbao_agent_layout: container
+    openbao_agent_inimage_instance: host
+    openbao_agent_inimage_user: "openbao-agent-{{ openbao_agent_inimage_instance }}"
+    openbao_agent_inimage_config_dir: "/etc/openbao-agent/{{ openbao_agent_inimage_instance }}"
+    openbao_agent_inimage_state_dir: "/var/lib/openbao/{{ openbao_agent_inimage_instance }}"
+    openbao_agent_inimage_staging_dir: "{{ openbao_agent_inimage_state_dir }}/staging"
+    openbao_agent_inimage_identity_file: "/run/openbao-agent/{{ openbao_agent_inimage_instance }}/identity.json"
     openbao_agent_root: "{{ openbao_user_home }}/openbao-agent"
+    openbao_agent_config_file: "{{ openbao_agent_root }}/agent.hcl"
+    openbao_agent_templates_dir: "{{ openbao_agent_root }}/templates"
     openbao_agent_rendered_root: "{{ openbao_agent_root }}/rendered"
-    openbao_agent_enabled: false
+    openbao_agent_role_id_file: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/role-id') if openbao_agent_layout == 'inimage'
+         else (openbao_agent_root ~ '/role-id') }}
+    openbao_agent_secret_id_file: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/secret-id') if openbao_agent_layout == 'inimage'
+         else (openbao_agent_root ~ '/secret-id') }}
+    openbao_agent_container_config_root: /openbao/config
+    openbao_agent_container_templates_dir: "{{ openbao_agent_container_config_root }}/templates"
+    openbao_agent_container_rendered_dir: "{{ openbao_agent_container_config_root }}/rendered"
+    openbao_agent_container_runtime_dir: /run/openbao-agent
+    openbao_agent_runtime_host_dir: "/run/user/{{ openbao_uid }}/openbao-agent"
+    openbao_agent_identity_file: "{{ openbao_agent_container_runtime_dir }}/identity.json"
+    openbao_agent_identity_host_file: "{{ openbao_agent_runtime_host_dir }}/identity.json"
+    openbao_script_dir: /etc/openbao/scripts
+    openbao_agent_identity_script: "{{ openbao_script_dir }}/openbao-agent-identity.sh"
+    openbao_agent_enabled: true
+    openbao_agent_pki_enabled: true
+    openbao_pki_mount: pki-host
+    openbao_pki_host_role_prefix: "host-"
+    openbao_pki_policy_prefix: "openbao-agent-pki-"
+    openbao_pki_root_ca_kv_path: homelab/pki/root-ca
+    openbao_pki_root_ca_kv_key: certificate
+    openbao_agent_pki_role: "{{ openbao_pki_host_role_prefix }}{{ inventory_hostname }}"
+    openbao_agent_pki_policy: "{{ openbao_pki_policy_prefix }}{{ inventory_hostname }}"
+    openbao_agent_pki_issue_path: "{{ openbao_pki_mount }}/issue/{{ openbao_agent_pki_role }}"
+    openbao_agent_bundle_file: host-bundle.pem
+    openbao_agent_cert_file: host.crt
+    openbao_agent_key_file: host.key
+    openbao_agent_extra_templates: []
+    # Install the public root CA as a system trust anchor only on non-bootc
+    # hosts (ping; detected by /run/ostree-booted). Bootc hosts get it at
+    # runtime from KV via the image.
+    openbao_pki_install_trust_anchor: true
     # Every host talks to the same TLS listener. On the server host that is its
     # own address; other hosts use the direct LAN address with the CA
     # certificate (the caddy-public hostname is an option once that ingress is
     # reachable).
     openbao_agent_address: "https://10.8.10.237:8200"
-    openbao_agent_ca_cert: ""
-    openbao_agent_ca_cert_src: ""
+    # The live listener uses the homelab internal CA; the public cert is in the
+    # repo and is not a secret. Keep these defaults so a re-run does not render
+    # an agent that cannot verify the listener TLS certificate.
+    openbao_agent_ca_cert: /openbao/config/ca.pem
+    openbao_agent_ca_cert_src: files/services/openbao/config/ca.crt
     # The SSH user CA is owner-approved for the whole agent fleet, ping
     # included (2026-12-21). install-sshd-ca.yaml never disables key auth,
     # validates with sshd -t and only reloads sshd when the staged files
@@ -403,6 +506,23 @@
       when: openbao_agent_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent.yaml
 
+    - name: Check whether this host is ostree/bootc managed
+      ansible.builtin.stat:
+        path: /run/ostree-booted
+      register: openbao_ostree_booted
+
+    - name: Trust the OpenBao PKI root CA on non-bootc hosts
+      when:
+        - openbao_agent_enabled | bool
+        - openbao_pki_install_trust_anchor | bool
+        - not openbao_ostree_booted.stat.exists
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-pki-trust-anchor.yaml
+
     - name: Stage the OpenBao SSH user CA in sshd
       when: openbao_sshd_ca_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-sshd-ca.yaml
+  handlers:
+    - name: Update the system CA trust store
+      ansible.builtin.command:
+        argv: [update-ca-trust, extract]
+      changed_when: true
