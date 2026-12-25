@@ -1,9 +1,11 @@
 ---
 # Rootless install for the Matrix stack (tuwunel, bridges, LiveKit, ntfy,
-# hookshot, maubot, valkey, unbound, postgres) as user `apps` on chuck.
+# hookshot, maubot, valkey, unbound) as user `apps` on chuck.
 #
 # Runtime configuration (tuwunel.toml, livekit.yaml, ntfy/server.yml,
-# unbound.conf, ...) lives in appdata and is not managed by this repo.
+# unbound.conf, maubot config.yaml, ...) lives in appdata and is not managed
+# by this repo. maubot uses the central PostgreSQL on chuck instead of an
+# in-pod postgres; see files/services/matrix/README.md.
 - name: Ensure Quadlet directory
   become: true
   ansible.builtin.file:
@@ -24,7 +26,6 @@
   loop:
     - matrix.pod
     - tuwunel.container
-    - postgres.container
     - valkey.container
     - unbound.container
     - ntfy.container
@@ -50,10 +51,6 @@
     - { path: tuwunel/config, mode: '0700' }
     - { path: tuwunel/data, mode: '0750' }
     - { path: tuwunel/backups, mode: '0700' }
-    # The postgres image runs as uid 70 after dropping privileges, which maps
-    # to a subuid on the host and is "other" on this mount root. Keep it
-    # non-listable but traversable so uid 70 can reach 18/docker.
-    - { path: postgres/data, mode: '0751' }
     - { path: unbound/config, mode: '0750' }
     - { path: ntfy/config, mode: '0750' }
     - { path: ntfy/data, mode: '0750' }
@@ -64,6 +61,30 @@
     - { path: eturnal, mode: '0750' }
     - { path: livekit/config, mode: '0750' }
     - { path: lk-jwt, mode: '0750' }
+
+# maubot uses the central PostgreSQL on chuck (central-db.pod) instead of an
+# in-pod postgres. The role and database are provisioned idempotently through
+# the host's /run/postgres socket, like the other centraldb consumers (auth,
+# n8n, nocodb, shorts). The maubot config connects over TCP at
+# host.containers.internal:5432.
+- name: Ensure Matrix database user
+  community.postgresql.postgresql_user:
+    name: matrix
+    password: "{{ matrix.secrets.POSTGRES_PASSWORD }}"
+    login_unix_socket: /run/postgres
+    login_user: admin
+    login_password: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+  no_log: true
+
+- name: Ensure Matrix database
+  community.postgresql.postgresql_db:
+    login_unix_socket: /run/postgres
+    login_user: admin
+    login_password: "{{ central_db.secrets.POSTGRES_ROOT_PASS }}"
+    name: matrix
+    owner: matrix
+    state: present
+  no_log: true
 
 - name: Add Secret - Matrix registration token
   become: true
@@ -107,15 +128,6 @@
   containers.podman.podman_secret:
     name: matrix_livekit_turn_secret
     data: "{{ matrix.secrets.LIVEKIT_TURN_SECRET }}"
-    state: present
-    skip_existing: false
-
-- name: Add Secret - Matrix postgres password
-  become: true
-  become_user: "{{ user }}"
-  containers.podman.podman_secret:
-    name: matrix_postgres_password
-    data: "{{ matrix.secrets.POSTGRES_PASSWORD }}"
     state: present
     skip_existing: false
 
