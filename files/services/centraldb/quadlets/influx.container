@@ -1,7 +1,6 @@
 [Unit]
 Description='InfluxDB 3 Core Central Database'
 # Requires=postgres.socket
-After=multi-user.target
 
 [Service]
 ExecStartPre=

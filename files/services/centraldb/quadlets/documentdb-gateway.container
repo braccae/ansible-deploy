@@ -1,0 +1,35 @@
+[Unit]
+Description=DocumentDB Gateway for Central Database
+After=network-online.target postgres.service
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/braccae/postgresql:hard
+AutoUpdate=registry
+
+User=2500:2500
+
+Pod=central-db.pod
+
+Entrypoint=/usr/bin/documentdb-gateway
+Exec=run
+
+# The gateway connects to PostgreSQL over the Unix socket and authenticates
+# to Postgres as the `postgres` role via the mounted SetupConfiguration.json.
+Volume=/run/postgres:/var/run/postgresql:z,rshared
+
+# Persist the auto-generated TLS certificate/key. The directory is created by
+# tasks/install.yml and owned by db (2500:2500).
+Volume=/var/home/db/appdata/documentdb-gateway/tls:/tmp/documentdb-gateway/tls:z
+Environment=DOCUMENTDB_TLS_STATE_DIR=/tmp/documentdb-gateway/tls
+
+# Override the image default so PostgresSystemUser/PostgresDataUser are
+# `postgres` rather than the container's uid name (`db`).
+Volume=/etc/documentdb-gateway/SetupConfiguration.json:/etc/documentdb/gateway/SetupConfiguration.json:ro,z
+
+[Service]
+Restart=always
+TimeoutSec=600
+
+[Install]
+WantedBy=multi-user.target

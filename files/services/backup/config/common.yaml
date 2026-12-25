@@ -12,7 +12,9 @@ constants:
     # OpenBao runs rootless as the "vault" user (linger enabled), so hooks
     # that need the server (Raft snapshot) go through that user manager.
     vault_helper: /usr/bin/systemd-run --user --machine=vault@ --wait --pipe --collect --unit="borgmatic-vault-helper"
-    centraldb: podman exec -i --user root systemd-postgres
+    # The hardened centraldb image ships no pg_dump/pg_restore, so run a
+    # matching PostgreSQL 19 client container against its Unix socket.
+    centraldb: podman run --rm -i --user root --network none -e PGPASSWORD -v /run/postgres:/var/run/postgresql:z docker.io/postgres:19
 
 repositories:
     # The local path or Borg URL of the repository.

@@ -9,7 +9,7 @@ The following services are deployed by this project:
 *   **Arr Stack**: The *arr media stack (lidarr, prowlarr, radarr, sonarr, bazarr, deemix, caddy, tailscale) on the-freezer.
 *   **Auth**: An authentication service based on Authentik.
 *   **Backup**: Borgmatic backup configuration and drop-ins.
-*   **CentralDB**: A central database service that provides PostgreSQL, InfluxDB, and MongoDB.
+*   **CentralDB**: A central database service that provides PostgreSQL (with a DocumentDB gateway for the MongoDB-compatible API) and InfluxDB.
 *   **Crafty Controller**: Minecraft server manager.
 *   **Fanfic**: Fanfiction inbox/subscription stack (AutomatedFanfic, Calibre-Web-NextGen, Dashy, Caddy).
 *   **FlareSolverr**: Proxy server to bypass Cloudflare protection.

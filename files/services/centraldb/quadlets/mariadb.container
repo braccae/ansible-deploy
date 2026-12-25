@@ -1,6 +1,5 @@
 [Unit]
 Description=MariaDB Central Database
-After=multi-user.target
 
 [Container]
 Image=docker.io/mariadb:lts

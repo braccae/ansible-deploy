@@ -7,8 +7,8 @@ After=network-online.target
 
 # InfluxDB 3
 PublishPort=24534:24534
-# MongoDB
-PublishPort=27017:27017
+# DocumentDB gateway (MongoDB-compatible API)
+PublishPort=10260:10260
 # PostgreSQL
 PublishPort=5432:5432
 

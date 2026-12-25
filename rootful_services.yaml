@@ -9,8 +9,6 @@
   tasks:
     - name: Install Central DB (the-freezer, chuck)
       when: ansible_hostname in ['the-freezer', 'chuck']
-      vars:
-        central_db_mongo: "{{ ansible_hostname == 'the-freezer' }}"
       ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml
 
     # Transitional: the per-host proxy instances below are being consolidated
