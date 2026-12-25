@@ -1,6 +1,6 @@
 [Unit]
 Description=maubot Matrix bot host
-After=matrix-pod.service postgres.service
+After=matrix-pod.service
 Requires=matrix-pod.service
 
 [Container]
@@ -11,8 +11,9 @@ Volume=%h/appdata/matrix/maubot:/data:z
 
 # The image's run.sh chowns /data and /var/log to $UID:$GID and then
 # su-execs to that user. 0:0 inside the rootless userns maps to apps:apps on
-# the host, so config.yaml and the SQLite files stay editable without
-# podman-unshare gymnastics.
+# the host, so config.yaml stays editable without podman-unshare gymnastics.
+# maubot's database is the central PostgreSQL on chuck, reached through
+# host.containers.internal:5432 (see files/services/matrix/README.md).
 Environment=UID=0
 Environment=GID=0
 Environment=TZ=UTC

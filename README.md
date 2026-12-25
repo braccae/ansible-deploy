@@ -16,7 +16,7 @@ The following services are deployed by this project:
 *   **I2P**: i2p border router.
 *   **it-tools**: A collection of useful online tools for developers.
 *   **Jellyfin**: Media server.
-*   **Matrix**: Tuwunel homeserver with bridges, LiveKit, ntfy, Hookshot, maubot, Unbound and Valkey.
+*   **Matrix**: Tuwunel homeserver with bridges, LiveKit, ntfy, Hookshot, maubot, Unbound and Valkey. maubot uses chuck's central PostgreSQL (`host.containers.internal:5432`) instead of an in-pod postgres.
 *   **Matterbridge**: A bridge between a variety of chat protocols.
 *   **n8n**: A workflow automation tool.
 *   **Nextcloud**: Nextcloud pod (FrankenPHP, Valkey, RabbitMQ, Euro-Office, Postgres, supporting services).

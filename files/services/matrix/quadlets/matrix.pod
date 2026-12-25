@@ -16,6 +16,10 @@ DNSOption=ndots:1
 # no other container uses auth.pants.place.
 AddHost=auth.pants.place:host-gateway
 
+# maubot uses the central PostgreSQL on chuck instead of an in-pod postgres.
+# From this pod it is reached at host.containers.internal:5432 (never
+# localhost/127.0.0.1 or a bind-mounted socket).
+
 # Caddy reaches these on host loopback; they are never exposed publicly.
 PublishPort=127.0.0.1:8008:8008
 PublishPort=127.0.0.1:7880:7880
