@@ -1,0 +1,27 @@
+{% raw %}{{- $identity_raw := file "{% endraw %}{{ openbao_agent_identity_file }}{% raw %}" -}}
+{{- if $identity_raw -}}
+{{- $identity := $identity_raw | parseJSON -}}
+{{- $fqdn := $identity.fqdn -}}
+{{- $short := or $identity.short_name $identity.hostname -}}
+{{- $dns := "" -}}
+{{- if $identity.dns_names -}}
+{{- range $i, $name := $identity.dns_names -}}{{- if $i -}}{{- $dns = printf "%s,%s" $dns $name -}}{{- else -}}{{- $dns = $name -}}{{- end -}}{{- end -}}
+{{- else -}}
+{{- $dns = printf "%s,%s" $fqdn $short -}}
+{{- end -}}
+{{- $ipsrc := or $identity.ips $identity.ip_addresses -}}
+{{- $ips := "" -}}
+{{- if $ipsrc -}}
+{{- range $i, $ip := $ipsrc -}}{{- if $i -}}{{- $ips = printf "%s,%s" $ips $ip -}}{{- else -}}{{- $ips = $ip -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- $cert := pkiCert "{% endraw %}{{ openbao_agent_pki_issue_path }}{% raw %}" (printf "common_name=%s" $fqdn) (printf "alt_names=%s" $dns) (printf "ip_sans=%s" $ips) -}}
+{{- if $cert -}}
+{{- $cert.Key -}}
+{{- $cert.Cert -}}
+{{- if $cert.CA -}}{{- $cert.CA -}}{{- end -}}
+{{- $cert.Cert | writeToFile "{% endraw %}{{ openbao_agent_container_rendered_dir }}/{{ openbao_agent_cert_file }}{% raw %}" "0" "0" "0644" -}}
+{{- if $cert.CA -}}{{- $cert.CA | writeToFile "{% endraw %}{{ openbao_agent_container_rendered_dir }}/{{ openbao_agent_cert_file }}{% raw %}" "0" "0" "0644" "append" -}}{{- end -}}
+{{- $cert.Key | writeToFile "{% endraw %}{{ openbao_agent_container_rendered_dir }}/{{ openbao_agent_key_file }}{% raw %}" "0" "0" "0600" -}}
+{{- end -}}
+{{- end -}}
+{% endraw %}

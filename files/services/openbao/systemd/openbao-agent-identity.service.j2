@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh the OpenBao agent host identity file
+
+[Service]
+Type=oneshot
+ExecStart={{ openbao_agent_identity_script }} {{ openbao_agent_identity_host_file }}

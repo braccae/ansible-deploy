@@ -1,0 +1,85 @@
+---
+# alma-bootc in-image systemd agent enrollment contract.
+#
+# The image owns the units (openbao-agent@<instance>.service,
+# openbao-cert-install@<instance>.service/.path), the agent user, the config
+# ({{ openbao_agent_inimage_config_dir }}/agent.hcl), the host identity helper
+# (/usr/libexec/openbao/host-identity -> {{ openbao_agent_inimage_identity_file }})
+# and the certificate installer. Ansible only delivers AppRole credentials
+# into the contract paths, preserving their ownership/modes.
+- name: Look up the in-image OpenBao agent user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_agent_inimage_user }}"
+  register: openbao_agent_inimage_user_lookup
+  failed_when: false
+
+- name: Require the in-image OpenBao agent user
+  ansible.builtin.assert:
+    that:
+      - openbao_agent_inimage_user_lookup.ansible_facts.getent_passwd is defined
+      - openbao_agent_inimage_user in openbao_agent_inimage_user_lookup.ansible_facts.getent_passwd
+    fail_msg: >-
+      The in-image agent user {{ openbao_agent_inimage_user }} does not exist.
+      The alma-bootc agent units/paths are not landed on this host yet; keep
+      openbao_agent_layout=container until they are.
+    quiet: true
+
+- name: Ensure the in-image agent credential directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_agent_inimage_state_dir }}"
+    state: directory
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0750"
+
+- name: Ensure the in-image agent staging directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_agent_inimage_staging_dir }}"
+    state: directory
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0750"
+
+- name: Write the in-image AppRole role ID
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_role_id_resolved }}"
+    dest: "{{ openbao_agent_role_id_file }}"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  when: openbao_agent_needs_credentials | bool
+  no_log: true
+  register: openbao_agent_role_id_file_write
+
+- name: Write the in-image AppRole secret ID
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_secret_id_resolved }}"
+    dest: "{{ openbao_agent_secret_id_file }}"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  when: openbao_agent_needs_credentials | bool
+  no_log: true
+  register: openbao_agent_secret_id_file_write
+
+- name: Check whether the in-image agent unit is loaded
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - "-p"
+      - LoadState
+      - "--value"
+      - "openbao-agent@{{ openbao_agent_inimage_instance }}.service"
+  register: openbao_agent_inimage_unit_state
+  changed_when: false
+  failed_when: false
+
+- name: Restart the in-image OpenBao agent after credential changes
+  ansible.builtin.systemd_service:
+    name: "openbao-agent@{{ openbao_agent_inimage_instance }}.service"
+    state: restarted
+  when:
+    - (openbao_agent_role_id_file_write is changed) or (openbao_agent_secret_id_file_write is changed)
+    - openbao_agent_inimage_unit_state.stdout | default('') | trim == 'loaded'

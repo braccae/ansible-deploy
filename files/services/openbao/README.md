@@ -1309,6 +1309,269 @@ Details and deployment notes are in
   Caddyfiles were not modified; the proxy mounts a repo-managed
   `config/prod.Caddyfile` with the same content and `{$VAR}` syntax.
 
+## Host PKI: offline root CA + OpenBao intermediate (2026-12-24)
+
+Each host gets a TLS leaf certificate from OpenBao. The root CA key never
+leaves the automation host; OpenBao holds only an intermediate CA, and each
+host's agent may only issue for that host's own auto-detected names/IPs.
+
+```
+offline root CA (automation host, root-only /root/openbao-seal-backup/pki/)
+  └─ intermediate CA inside OpenBao mount pki-host (key generated in OpenBao)
+       └─ leaf host-<inventory_hostname> (OpenBao agent template on each host)
+```
+
+### Offline root custody and the intermediate
+
+* **Root CA key and certificate** live only in
+  `/root/openbao-seal-backup/pki/` on the automation host (directory root
+  0700): `root-ca.key` (root 0400), `root-ca.crt` (root 0444) and
+  `root-ca.srl`. The key is never committed, printed, or stored in OpenBao.
+  Generate/keep it with the offline helper (it is idempotent and creates the
+  key/cert only when both are absent; a half-present pair is refused):
+  `files/services/openbao/scripts/pki/openbao-offline-ca.sh`
+  (`ensure-root`, `show-root-cert`, `sign-intermediate <csr|-> [<out|->]`,
+  env `OPENBAO_PKI_ROOT_DIR`, `OPENBAO_PKI_ROOT_DAYS` (default 3650),
+  `OPENBAO_PKI_INTERMEDIATE_DAYS` (default 1095)). The same helper can sign
+  future intermediates (services, client/mTLS); only the host one exists now.
+* **Live root certificate** (public, generated 2026-12-24): subject/issuer
+  `O=homelab, CN=homelab-openbao-root-ca`, valid 2026-12-25 to 2036-12-22,
+  SHA-256 fingerprint
+  `D7:07:B3:D8:A1:B6:5D:B5:38:4B:49:7C:1B:B8:70:31:54:EB:CC:AA:2D:61:1C:79:37:E5:2E:2F:C8:97:A5:BF`.
+  Published copies:
+  * server: `{{ openbao_server_root }}/config/pki-root-ca.pem`
+    (`/var/appdata/openbao/config/pki-root-ca.pem`), installed by the play;
+  * repo (non-secret, for the alma-bootc image):
+    `files/services/openbao/config/pki-root-ca.pem`;
+  * OpenBao KV v2 for in-image/agent consumption:
+    `kv/homelab/pki/root-ca`, key `certificate` (CLI
+    `bao kv get kv/homelab/pki/root-ca`; API
+    `/v1/kv/data/homelab/pki/root-ca`).
+* **Intermediate mount `pki-host`** (PKI secrets engine,
+  `openbao_pki_mount`): intermediate `CN=homelab-openbao-host-intermediate-ca`,
+  signed by the offline root, valid 2026-12-25 to 2029-12-24 (3 years),
+  `max_lease_ttl=26280h`. The key was generated inside OpenBao by
+  `pki-host/intermediate/generate/internal` (EC P-256, key stays in OpenBao);
+  only the CSR was exported, signed offline with openssl and imported with
+  `pki-host/intermediate/set-signed`.
+  * URLs: `issuing_certificates=https://openbao.mesh.homelabb.cc/v1/pki-host/ca`,
+    `crl_distribution_points=https://openbao.mesh.homelabb.cc/v1/pki-host/crl`.
+  * CRL: enabled, `expiry=72h`.
+* **Idempotent, gated server play**: `openbao_pki_configure` gates
+  `tasks/configure-pki.yaml` (true in `openbao.yaml`; the task asserts it and
+  needs `openbao_token`). It enables the mount only when absent, reads
+  `pki-host/cert/ca` first and **only** runs the offline-root/CSR/sign/import
+  sequence when no intermediate exists; re-runs never re-key or overwrite the
+  root or intermediate, and URLs/CRL/KV/role/policy writes are read-compared
+  first. It also publishes the root cert to the server path and KV path above.
+
+### Per-host roles, policies and AppRole attachment
+
+For every host in the `openbao_agent` group the play configures:
+
+* **PKI role** `host-<inventory_hostname>`: `allowed_domains` is derived from
+  the host's detected DNS names (FQDN, short name and `hostname -A` aliases),
+  `allow_bare_domains=true`, `allow_subdomains=false`,
+  `allow_glob_domains=false`, `allow_any_name=false`,
+  `allow_wildcard_certificates=false`, `allow_ip_sans=true`,
+  `allow_localhost=false`, `enforce_hostnames=false`, `server_flag=true`,
+  `client_flag=true`, `key_type=ec`, `key_bits=256`,
+  `key_usage=DigitalSignature`, `ext_key_usage=ServerAuth,ClientAuth`,
+  `no_store=true`, `generate_lease=false`, `require_cn=true`,
+  `ttl=168h`, `max_ttl=720h`.
+* **Policy** `openbao-agent-pki-<inventory_hostname>` from
+  `config/policies/agent-pki.hcl.j2`: `update` only on
+  `pki-host/issue/host-<host>` and `read` on
+  `kv/data/homelab/pki/root-ca`. It cannot issue another host's role or read
+  other KV paths.
+* **AppRole attachment** without dropping existing policies: the play reads
+  `auth/approle/role/<role>` and appends the PKI policy to `token_policies`.
+  Existing names are kept:
+  * `the-freezer` -> `openbao-agent`
+    (`openbao-agent-audiomuse`, `openbao-agent-pki-the-freezer`,
+    `openbao-agent-ssh-ca`);
+  * `likes-it-cold` -> `openbao-agent-likes-it-cold`
+    (`openbao-agent-pki-likes-it-cold`, `openbao-agent-ssh-ca`);
+  * `larry` -> `openbao-agent-larry`
+    (`openbao-agent-pki-larry`, `openbao-agent-ssh-ca`);
+  * `chuck` -> `openbao-agent-chuck`
+    (`openbao-agent-pki-chuck`, `openbao-agent-ssh-ca`);
+  * `ping` -> `openbao-agent-ping`
+    (`openbao-agent-pki-ping`, `openbao-agent-ssh-ca`).
+
+Live role/domain check: `host-the-freezer` allows
+`the-freezer.lab.mesh.homelabb.cc`, `the-freezer`, `the-freezer.lab.lan`;
+`host-likes-it-cold` allows `likes-it-cold.leo-banjo.ts.net`,
+`likes-it-cold`, `likes-it-cold.lab.lan`; `host-larry` allows
+`larry.leo-banjo.ts.net`, `larry`, `larry.lab.lan`; `host-chuck` allows
+`chuck`, `chuck.public.oci.oraclevcn.com`; `host-ping` allows `ping.vpn.lan`,
+`ping`, `unifi.localdomain`.
+
+### Auto-detected SANs and host certificate delivery
+
+No per-host names or IPs are pinned in inventory or in the ctmpl. The helper
+`files/services/openbao/scripts/openbao-agent-identity.sh` runs on each host
+(as the agent user) from the agent quadlet's `ExecStartPre` and from the
+`openbao-agent-identity.timer` systemd user timer (every 5 min, installed by
+`tasks/install-agent-identity.yaml`). It writes
+`{{ openbao_agent_identity_host_file }}` (default
+`/run/user/<vault uid>/openbao-agent/identity.json`; inside the container
+`/run/openbao-agent/identity.json`) with:
+
+```json
+{
+  "fqdn": "hostname -f",
+  "short_name": "hostname -s",
+  "dns_names": ["fqdn", "short_name", "hostname -A aliases ..."],
+  "ips": ["non-loopback, global-scope addresses from ip -j addr"]
+}
+```
+
+`config/templates/host-cert.ctmpl` reads that file with consul-template `file`
++ `parseJSON` and calls `pkiCert` with `common_name`, `alt_names` and
+`ip_sans`. The paths (agent config/templates/rendered dir, identity file,
+cert/key/bundle names, container paths) are Ansible variables in
+`openbao.yaml`; defaults match the current rootless quadlet layout.
+
+* **One pkiCert call, one cert/key pair.** `pkiCert` uses its template
+  destination file as its certificate cache; two separate pkiCert templates
+  would fetch two different certs. The agent template writes to
+  `rendered/host-bundle.pem` (0600, cache: key + cert + CA) and uses
+  `writeToFile` to emit the consumer files:
+  * `rendered/host.crt` (0644): leaf certificate followed by the intermediate
+    chain;
+  * `rendered/host.key` (0600): the private key.
+  The bundle keeps `.Key` available when the agent restarts and loads a still
+  valid cert from the cache.
+* **Identity-file ordering caveat**: consul-template's `file` function is a
+  lazy dependency that returns an empty string on the first evaluation, so the
+  template guards the `pkiCert` call with `if $identity_raw`. This prevents
+  registering a PKI query with nil arguments on the first render pass; once
+  the file dependency resolves, the next pass calls `pkiCert` with the real
+  values.
+* **Renewal/caching caveat**: `pkiCert` only re-issues when the cached
+  certificate is near expiry, so changes to detected hostnames/IPs take effect
+  at the next certificate renewal, not immediately. The leaf TTL is bounded at
+  168h (7 days), max 720h (30 days). A renewal test with `ttl=20s` on a
+  temporary agent container (using `host-larry`, destination outside the live
+  agent dir) changed serial at t=18s and logged two template renders; the
+  temporary container/files were removed. Restarting the live agent re-renders
+  from the cached bundle with the same serial and keeps working.
+* **Trust anchor**: on non-bootc hosts only (detected by `/run/ostree-booted`,
+  i.e. `ping`), `tasks/install-pki-trust-anchor.yaml` installs the root cert at
+  `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem` (0644) and notifies
+  `update-ca-trust extract`. Bootc/ostree hosts are deliberately skipped; the
+  alma-bootc agent fetches the root cert from `kv/homelab/pki/root-ca` and its
+  privileged installer writes the same anchor at runtime. The current OpenBao
+  listener/manual homelab CA is unchanged.
+
+### Enrollment and rotation
+
+* The server play (`tasks/enroll-approle.yaml` /
+  `enroll-approle-host.yaml`) loops over `openbao_agent`, ensures each AppRole
+  exists (creating a missing one with the base `openbao-agent-ssh-ca` policy),
+  reads its `role-id`, checks the host for existing
+  `/var/lib/vault/openbao-agent/{role-id,secret-id}` and mints a new
+  `secret-id` only when the host lacks credentials or
+  `openbao_approle_rotate_secret_ids=true`. The result is held in controller
+  memory as `openbao_approle_enrollment` (never written to the repo or
+  controller disk) and consumed by the fleet play, which writes
+  `role-id`/`secret-id` 0600 as the agent user.
+* New hosts need no manually supplied vaulted secret-id. The legacy path still
+  works: `openbao_agent_role_id` / `openbao_agent_secret_id` (vaulted vars)
+  take precedence when set, and a host with existing credential files is left
+  untouched when no new secret-id was minted.
+* **Rotation**: run the play with
+  `-e openbao_approle_rotate_secret_ids=true` so the server mints new secret
+  IDs, the fleet play writes them, and the agent restarts. Existing secret IDs
+  are not revoked (role uses unlimited uses/TTL); to revoke old ones use
+  `bao list auth/approle/role/<role>/secret-id-accessor` and destroy as
+  needed. Tested live on the-freezer: rotation wrote a new secret-id, restarted
+  the agent, and the agent kept its cached certificate and stayed active.
+* **In-image contract (future switch)**: `openbao_agent_layout: inimage` is
+  implemented in `tasks/install-agent.yaml` +
+  `tasks/install-agent-inimage.yaml` against the alma-bootc paths: units
+  `openbao-agent@host.service`, `openbao-cert-install@host.service`/`.path`;
+  agent user `openbao-agent-host`; config `/etc/openbao-agent/host/agent.hcl`;
+  credentials `/var/lib/openbao/host/{role-id,secret-id}` (0640
+  root:openbao-agent-host); staging `/var/lib/openbao/host/staging/`;
+  image identity helper `/usr/libexec/openbao/host-identity` writing
+  `/run/openbao-agent/host/identity.json` (`fqdn`, `short_name`, `ips`); leaf
+  `/etc/pki/tls/certs/host.crt` + `/etc/pki/tls/private/host.key`; root anchor
+  `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem`. The in-image branch
+  does not install the container identity helper or quadlet. It is not run
+  live yet because those units are not landed; the live fleet stays on
+  `openbao_agent_layout: container`.
+
+### Live rollout evidence (2026-12-24)
+
+* Server PKI play: root generated root-only on the automation host;
+  intermediate signed and imported into `pki-host`; all five roles/policies
+  written; PKI policy attached to all five AppRoles preserving existing
+  policies. Second run:
+  `ok=160 changed=0 unreachable=0 failed=0`.
+* Fleet play on `likes-it-cold`, `larry`, `chuck`, `ping`: each agent active,
+  `host.crt` 0644, `host.key` 0600, `host-bundle.pem` 0600; every cert parsed,
+  verified with `openssl verify -CAfile pki-root-ca.pem -untrusted
+  <intermediate> <leaf>` -> `OK`, and its public key matched `host.key`.
+  Subject/SANs were the host-detected names/IPs and EKU was
+  `TLS Web Server Authentication, TLS Web Client Authentication`.
+  `vault` uid is 2802 on the-freezer/likes-it-cold/larry and 2801 on
+  chuck/ping (the identity file and systemd units follow the real uid).
+  Fleet re-run on those four: `changed=0` on all four.
+* Per-host isolation check with larry's agent token: requesting
+  `pki-host/issue/host-larry` with disallowed CN returned 400 from the role
+  (permission granted); requesting `pki-host/issue/host-ping` returned 403;
+  reading `kv/data/homelab/pki/root-ca` returned 200 with the certificate;
+  reading `kv/data/media/audiomuse/postgres` returned 403.
+* `ansible-lint openbao.yaml` (production profile) passed with 0 failures;
+  `ansible-playbook openbao.yaml --syntax-check` passed.
+* Note on live drift: the-freezer's existing `agent.hcl` also had an
+  unmerged AudioMuse template
+  (`rendered/audiomuse-postgres.env`); the live run passed it through
+  `openbao_agent_extra_templates` so it was preserved, and the-freezer's
+  AppRole still has `openbao-agent-audiomuse`.
+* Also restored the existing `chuck` WARP reachability exception
+  (`warp-openbao-reachability.service` on the-freezer) so chuck could reach
+  the TLS listener again; no repo behavior was changed for that.
+
+### Rollback
+
+1. Stop delivering host certs: set `openbao_agent_pki_enabled: false` and
+   re-run the fleet play (the agent template is removed and the agent
+   restarts); optionally remove
+   `/var/lib/vault/openbao-agent/{templates/host-cert.ctmpl,rendered/host-bundle.pem,rendered/host.crt,rendered/host.key}`
+   and the identity user units/timer.
+2. Remove the non-bootc trust anchor on `ping`:
+   `rm /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem && update-ca-trust
+   extract`.
+3. Stop issuing from OpenBao: remove `openbao-agent-pki-*` from the AppRoles
+   (reading/writing only the policy list, preserving the others), remove the
+   policies, and if a full disable is intended run
+   `bao secrets disable pki-host`. The offline root key/cert on the automation
+   host and the committed public root cert are independent of the mount.
+4. The existing SSH CA, JWT/OIDC/LDAP/RADIUS and KV configuration is not
+   touched by the PKI tasks.
+
+### Open follow-ups
+
+* **Listener CA migration** (owner: later, after host certs): the OpenBao
+  listener and `caddy-public` still use the manual homelab internal CA
+  (`/root/openbao-seal-backup/tls/`, `config/ca.crt`) for
+  `openbao.mesh.homelabb.cc`; it was deliberately not switched to this PKI
+  root in this increment.
+* **alma-bootc embedding**: the in-image agent units, user, identity helper
+  (`/usr/libexec/openbao/host-identity` -> `fqdn`, `short_name`, `ips`) and
+  root-anchor installer are owned by the alma-bootc agent. Switch
+  `openbao_agent_layout` to `inimage` once those units are landed; the KV
+  root cert, repo root cert and the `pki-host` mount are ready for it.
+* **Offline root custody**: move the root key/cert directory into the owner's
+  offline password manager/safe as with the seal key; keep only the public
+  root certificate in the repo.
+* **Intermediate renewal**: the intermediate expires 2029-12-24; the offline
+  helper can sign a new CSR for `pki-host` (or future `pki-services` /
+  `pki-client` mounts) using the same root at that time.
+
 ## Owner decisions
 
 Resolved: TLS ingress at `openbao.mesh.homelabb.cc` (end-to-end, 2026-12-20),
@@ -1316,7 +1579,8 @@ sshd signed certificates, rootless agent on every host, Postgres storage (cut
 over 2026-12-21), real seal key provisioned (2026-12-21), subuid range fixed
 (2026-12-21), server initialized (2026-12-21), SSH CA live on the fleet
 (2026-12-21), chuck WARP reachability and the agent on chuck and ping
-(2026-12-21), Caddy certificate storage in `kv/caddy` (2026-12-23).
+(2026-12-21), Caddy certificate storage in `kv/caddy` (2026-12-23), host PKI
+with offline root and OpenBao-held intermediate `pki-host` (2026-12-24).
 
 Still open:
 
@@ -1347,3 +1611,10 @@ Still open:
 5. **Backups** - give pg19 a dump (borgmatic stanza above), enable
    `openbao_backup_enabled` for Raft only if the backend changes, and include
    the TPM-sealed credential (never the plaintext key) in host backups.
+6. **Offline PKI root custody** - keep
+   `/root/openbao-seal-backup/pki/root-ca.key` offline with the owner (same
+   treatment as the seal key); only the public root certificate is committed.
+7. **Listener CA and alma-bootc** - migrate the OpenBao listener /
+   `caddy-public` manual homelab CA to this PKI root later (owner said after
+   host certs), and land the alma-bootc in-image agent units/identity helper
+   so `openbao_agent_layout: inimage` can be enabled.

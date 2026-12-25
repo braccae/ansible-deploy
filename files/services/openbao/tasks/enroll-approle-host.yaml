@@ -1,0 +1,77 @@
+---
+- name: Resolve the AppRole name for {{ openbao_approle_host }}
+  ansible.builtin.set_fact:
+    openbao_approle_role_name: >-
+      {{ openbao_agent_approle_role_overrides[openbao_approle_host] |
+         default(openbao_agent_approle_role_prefix ~ '-' ~ openbao_approle_host) }}
+
+- name: Read the role ID for {{ openbao_approle_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -field=role_id
+      - "auth/approle/role/{{ openbao_approle_role_name }}/role-id"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_approle_role_id
+  changed_when: false
+  no_log: true
+
+- name: Check for existing credential files on {{ openbao_approle_host }}
+  ansible.builtin.command:
+    argv:
+      - test
+      - -s
+      - "{{ openbao_agent_credentials_dir }}/role-id"
+      - -a
+      - -s
+      - "{{ openbao_agent_credentials_dir }}/secret-id"
+  delegate_to: "{{ openbao_approle_host }}"
+  become: true
+  register: openbao_approle_existing_credentials
+  changed_when: false
+  failed_when: false
+
+- name: Mint a secret ID for {{ openbao_approle_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -f
+      - -field=secret_id
+      - "auth/approle/role/{{ openbao_approle_role_name }}/secret-id"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_approle_secret_id
+  when: >-
+    (openbao_approle_rotate_secret_ids | default(false) | bool) or
+    openbao_approle_existing_credentials.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Record the AppRole enrollment for {{ openbao_approle_host }}
+  ansible.builtin.set_fact:
+    openbao_approle_enrollment: >-
+      {{ openbao_approle_enrollment | combine({openbao_approle_host: {
+           'role': openbao_approle_role_name,
+           'role_id': openbao_approle_role_id.stdout,
+           'secret_id': (openbao_approle_secret_id.stdout | default(''))
+         }}) }}
+  no_log: true

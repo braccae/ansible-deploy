@@ -1,0 +1,25 @@
+---
+# Ensures each agent host's AppRole exists, reads its role-id and (only when the
+# host has no credentials yet or rotation is requested) mints a secret-id.
+# The resulting map is consumed by the fleet play, which writes the credential
+# files on each host; no secret is ever stored on the controller or in git.
+- name: Require an OpenBao token for AppRole enrollment
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "AppRole enrollment needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Initialise the AppRole enrollment map
+  ansible.builtin.set_fact:
+    openbao_approle_enrollment: {}
+  no_log: true
+
+- name: Enroll each OpenBao agent host AppRole
+  ansible.builtin.include_tasks: files/services/openbao/tasks/enroll-approle-host.yaml
+  loop: "{{ groups['openbao_agent'] }}"
+  loop_control:
+    loop_var: openbao_approle_host
+    label: "{{ openbao_approle_host }}"

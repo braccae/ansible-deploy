@@ -1,119 +1,71 @@
 ---
-# Deploys the per-host OpenBao agent as a rootless Podman quadlet owned by
-# the "vault" user (owner decision: agent on every host, rootless).
+# Deploys the per-host OpenBao agent.
 #
-# Gated by openbao_agent_enabled. It needs credentials that only exist after
-# the server is initialized and unsealed:
-#   openbao_agent_address    e.g. https://openbao.mesh.homelabb.cc
-#   openbao_agent_role_id    AppRole role ID
-#   openbao_agent_secret_id  AppRole secret ID (vaulted, never committed)
-- name: Require the OpenBao agent settings
+# Gated by openbao_agent_enabled. Credentials are normally enrolled by the
+# server play (openbao_approle_enrollment), with the existing vaulted-var path
+# (openbao_agent_role_id / openbao_agent_secret_id) kept as a fallback.
+#
+# Layouts (openbao_agent_layout):
+#   container  live rootless Podman quadlet under the vault user (default)
+#   inimage    alma-bootc systemd contract (openbao-agent@host etc.); the image
+#              owns config/identity/installer, Ansible only enrolls credentials
+#
+# Paths are variables so the in-image migration is a variable/path swap.
+- name: Resolve the agent AppRole credentials
+  ansible.builtin.set_fact:
+    openbao_agent_enrollment: >-
+      {{ (hostvars['the-freezer']['openbao_approle_enrollment'] | default({}))[inventory_hostname] | default({}) }}
+  no_log: true
+
+- name: Resolve the agent role ID from vaulted vars or server enrollment
+  ansible.builtin.set_fact:
+    openbao_agent_role_id_resolved: >-
+      {{ openbao_agent_role_id | default('') or openbao_agent_enrollment.role_id | default('') }}
+    openbao_agent_secret_id_resolved: >-
+      {{ openbao_agent_secret_id | default('') or openbao_agent_enrollment.secret_id | default('') }}
+  no_log: true
+
+- name: Check for existing AppRole credential files on this host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_agent_role_id_file }}"
+    - "{{ openbao_agent_secret_id_file }}"
+  register: openbao_agent_existing_credentials
+
+- name: Decide whether the AppRole credentials must be written
+  ansible.builtin.set_fact:
+    openbao_agent_needs_credentials: >-
+      {{ openbao_agent_role_id_resolved | length > 0 and
+         openbao_agent_secret_id_resolved | length > 0 }}
+    openbao_agent_has_existing_credentials: >-
+      {{ openbao_agent_existing_credentials.results | map(attribute='stat') |
+         map(attribute='exists', default=false) | select | list | length == 2 }}
+  no_log: true
+
+- name: Require AppRole credentials from enrollment, vaulted vars or existing files
   ansible.builtin.assert:
     that:
-      - openbao_agent_address is defined
-      - openbao_agent_address | length > 0
-      - openbao_agent_role_id is defined
-      - openbao_agent_role_id | length > 0
-      - openbao_agent_secret_id is defined
-      - openbao_agent_secret_id | length > 0
+      - openbao_agent_needs_credentials or openbao_agent_has_existing_credentials
     fail_msg: >-
-      openbao_agent_enabled needs openbao_agent_address,
-      openbao_agent_role_id and openbao_agent_secret_id. Keep the AppRole
-      values in vaulted vars; never commit them.
+      openbao_agent_enabled needs AppRole credentials: run the server play with
+      openbao_approle_enroll enabled, set openbao_agent_role_id and
+      openbao_agent_secret_id in vaulted vars, or keep the existing
+      {{ openbao_agent_role_id_file }} and {{ openbao_agent_secret_id_file }}
+      on the host. Never commit the credentials.
+    quiet: true
 
-- name: Install the dedicated OpenBao user
-  ansible.builtin.include_tasks: files/services/openbao/tasks/install-user.yaml
+- name: Install the rootless container OpenBao agent
+  ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent-container.yaml
+  when: (openbao_agent_layout | default('container')) == 'container'
 
-- name: Ensure the OpenBao agent directories exist
-  ansible.builtin.file:
-    path: "{{ item.path }}"
-    state: directory
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "{{ item.mode }}"
-  loop:
-    - { path: "{{ openbao_agent_root }}", mode: "0700" }
-    - { path: "{{ openbao_agent_root }}/templates", mode: "0700" }
-    - { path: "{{ openbao_agent_rendered_root }}", mode: "0750" }
-  loop_control:
-    label: "{{ item.path }}"
+- name: Enroll the in-image systemd OpenBao agent
+  ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent-inimage.yaml
+  when: (openbao_agent_layout | default('container')) == 'inimage'
 
-- name: Render the OpenBao agent configuration
-  ansible.builtin.template:
-    src: files/services/openbao/config/agent.hcl
-    dest: "{{ openbao_agent_root }}/agent.hcl"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0600"
-
-- name: Install the OpenBao server CA certificate for the agent
-  ansible.builtin.copy:
-    src: "{{ openbao_agent_ca_cert_src }}"
-    dest: "{{ openbao_agent_root }}/ca.pem"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0644"
-  when: openbao_agent_ca_cert_src | default('') | length > 0
-
-- name: Install the SSH user CA agent template
-  ansible.builtin.copy:
-    src: files/services/openbao/config/templates/ssh-user-ca.ctmpl
-    dest: "{{ openbao_agent_root }}/templates/ssh-user-ca.ctmpl"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0600"
-
-- name: Write the AppRole role ID
-  ansible.builtin.copy:
-    content: "{{ openbao_agent_role_id }}"
-    dest: "{{ openbao_agent_root }}/role-id"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0600"
-  no_log: true
-
-- name: Write the AppRole secret ID
-  ansible.builtin.copy:
-    content: "{{ openbao_agent_secret_id }}"
-    dest: "{{ openbao_agent_root }}/secret-id"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0600"
-  no_log: true
-
-- name: Ensure the OpenBao user quadlet directory exists
-  ansible.builtin.file:
-    path: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd"
-    state: directory
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0755"
-
-- name: Install the rootless OpenBao agent quadlet
-  ansible.builtin.template:
-    src: files/services/openbao/quadlets/openbao-agent.container
-    dest: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd/openbao-agent.container"
-    owner: "{{ openbao_user | default('vault') }}"
-    group: "{{ openbao_user | default('vault') }}"
-    mode: "0644"
-
-- name: Reload the OpenBao user manager
-  ansible.builtin.command:
-    argv: [systemctl, --user, daemon-reload]
-  become: true
-  become_user: "{{ openbao_user | default('vault') }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
-    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"
-  changed_when: false
-
-- name: Start the OpenBao agent
-  ansible.builtin.systemd_service:
-    name: openbao-agent.service
-    scope: user
-    state: started
-  become: true
-  become_user: "{{ openbao_user | default('vault') }}"
-  environment:
-    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
-    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"
+- name: Refuse an unknown OpenBao agent layout
+  ansible.builtin.assert:
+    that:
+      - (openbao_agent_layout | default('container')) in ['container', 'inimage']
+    fail_msg: "openbao_agent_layout must be 'container' or 'inimage'."
+    quiet: true

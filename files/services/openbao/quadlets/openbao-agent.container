@@ -6,7 +6,7 @@ After=network-online.target
 [Container]
 ContainerName=openbao-agent
 Image=quay.io/openbao/openbao:2.7.4
-Exec=agent -config=/openbao/config/agent.hcl
+Exec=agent -config={{ openbao_agent_container_config_root | default('/openbao/config') }}/agent.hcl
 Network=host
 # Rootless: the container's root is the "vault" user on the host. The token
 # policy, not the container user, is the security boundary.
@@ -20,12 +20,15 @@ Environment=SKIP_CHOWN=1
 # "nobody", so the container root cannot create /openbao/rendered for a second
 # nested mount. rendered/ stays inside this volume (host: 0750 vault, readable
 # by root services such as sshd) and the template writes to
-# /openbao/config/rendered.
-Volume={{ openbao_agent_root }}:/openbao/config:z
-# %t is the user runtime directory (/run/user/<uid>) of the vault user.
-Volume=%t/openbao-agent:/run/openbao-agent:z
+# <container config root>/rendered.
+Volume={{ openbao_agent_root }}:{{ openbao_agent_container_config_root | default('/openbao/config') }}:z
+# Host runtime directory of the agent user (default %t/openbao-agent).
+Volume={{ openbao_agent_runtime_host_dir }}:{{ openbao_agent_container_runtime_dir | default('/run/openbao-agent') }}:z
 
 [Service]
+# Refresh the auto-detected identity file before the agent renders its PKI
+# certificate template. Runs as the vault user, like the agent.
+ExecStartPre={{ openbao_agent_identity_script }} {{ openbao_agent_identity_host_file }}
 Restart=always
 RuntimeDirectory=openbao-agent
 RuntimeDirectoryMode=0700

@@ -1,0 +1,88 @@
+---
+# Installs the host identity helper for the rootless container agent layout.
+#
+# The file is regenerated from the host itself (hostname/ip), never from
+# inventory. `openbao_agent_layout: inimage` skips it because the alma-bootc
+# image owns /usr/libexec/openbao/host-identity and
+# /run/openbao-agent/host/identity.json.
+- name: Ensure the OpenBao helper directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_script_dir | default('/etc/openbao/scripts') }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the host identity helper
+  ansible.builtin.copy:
+    src: files/services/openbao/scripts/openbao-agent-identity.sh
+    dest: "{{ openbao_agent_identity_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  register: openbao_agent_identity_script_file
+
+- name: Ensure the OpenBao user systemd directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user"
+    state: directory
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0755"
+
+- name: Install the host identity systemd unit
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/openbao-agent-identity.service.j2
+    dest: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.service"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  register: openbao_agent_identity_service_file
+
+- name: Install the host identity systemd timer
+  ansible.builtin.template:
+    src: files/services/openbao/systemd/openbao-agent-identity.timer.j2
+    dest: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/systemd/user/openbao-agent-identity.timer"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  register: openbao_agent_identity_timer_file
+
+- name: Remember whether the identity units changed
+  ansible.builtin.set_fact:
+    openbao_agent_identity_units_changed: >-
+      {{ openbao_agent_identity_script_file is changed or
+         openbao_agent_identity_service_file is changed or
+         openbao_agent_identity_timer_file is changed }}
+
+- name: Reload the OpenBao user manager for the identity units
+  ansible.builtin.command:
+    argv: [systemctl, --user, daemon-reload]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"
+  changed_when: false
+
+- name: Write the host identity file now
+  ansible.builtin.command:
+    argv:
+      - "{{ openbao_agent_identity_script }}"
+      - "{{ openbao_agent_identity_host_file }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  changed_when: false
+
+- name: Enable and start the host identity refresh timer
+  ansible.builtin.systemd_service:
+    name: openbao-agent-identity.timer
+    scope: user
+    enabled: true
+    state: started
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ openbao_uid }}/bus"
+  register: openbao_agent_identity_timer
