@@ -1215,8 +1215,7 @@ key stayed the only unseal material.
 the peer address. The narrow exception is owned by
 `warp-openbao-reachability.service` (installed from
 `tasks/install-warp-reachability.yaml` with
-`openbao_warp_reachability_enabled=true`), a oneshot ordered after and
-`PartOf=warp-svc.service` so it re-applies whenever WARP restarts:
+`openbao_warp_reachability_enabled=true`):
 
 * input: `ip saddr 10.16.0.174 tcp dport 8200 accept`
 * output: `ip daddr 10.16.0.174 tcp sport 8200 accept`
@@ -1226,6 +1225,29 @@ The route is needed too: strict `rp_filter` drops chuck's inbound packets
 because WARP's table points the reverse path at `CloudflareWARP`, and a reply
 sent into the tunnel is reset by the peer. Nothing else in the WARP table or
 the routing rules is touched, and `rp_filter` stays strict.
+
+**Boot/restart race fix (2026-12-25):** the original helper only waited for the
+nftables table to exist, so at boot it applied the rules/route before WARP
+connected and then WARP's firewall/route reconciliation wiped them. On
+2026-12-25 the helper ran at 06:30:48-51 while WARP did a firewall reset and
+did not reach `Status update: Connected` / `Network: healthy` until
+06:30:55. The helper now waits (up to 180s) for the table, a non-WARP default
+route, WARP status `Connected`/`Network: healthy` and the policy routing table,
+then applies and verifies the exact input rule, output rule and `/32` route,
+with a short settle re-check. `warp-openbao-reachability.timer`
+(`OnBootSec=15s`, `OnUnitInactiveSec=30s`) re-runs the idempotent helper so
+any later WARP rewrite converges again, and a
+`/etc/systemd/system/warp-svc.service.d/10-openbao-reachability.conf` drop-in
+with `Wants=warp-openbao-reachability.service` pulls the helper into every
+warp-svc start/restart. The unit remains `PartOf=warp-svc.service` and
+`After=warp-svc.service network-online.target`.
+
+Verified live on `the-freezer` on 2026-12-25: after `systemctl restart
+warp-svc`, WARP recreated its table/routes, the helper waited for
+`Connected`/`healthy`, re-inserted both accept rules and the route, and
+converged; `the-freezer` still accepted OpenBao from `chuck`
+(`https://10.8.10.237:8200/v1/sys/health` returned `http=200`), the timer was
+active/enabled and `systemctl --failed` had no OpenBao/WARP units.
 
 
 ## What the merged OpenBao rollout (PR #2) contained

@@ -1,16 +1,20 @@
 [Unit]
 Description=Keep the OpenBao TLS exception in the Cloudflare WARP nftables table
-# warp-svc owns and recreates the nftables table, so this runs after it and is
-# restarted with it (PartOf) whenever WARP restarts.
+# warp-svc owns and recreates the nftables table and policy routes, so this
+# runs after it and is restarted with it (PartOf) whenever WARP restarts.
+# The companion timer re-checks it in case WARP reconciles again later.
 After=warp-svc.service network-online.target
 PartOf=warp-svc.service
 Wants=warp-svc.service network-online.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
+TimeoutStartSec=300
 Environment=OPENBAO_WARP_PEER={{ openbao_warp_peer | default('10.16.0.174') }}
 Environment=OPENBAO_WARP_PORT={{ openbao_warp_port | default(8200) }}
+Environment=OPENBAO_WARP_WAIT_SECONDS={{ openbao_warp_wait_seconds | default(180) }}
+Environment=OPENBAO_WARP_SETTLE_SECONDS={{ openbao_warp_settle_seconds | default(2) }}
+Environment=OPENBAO_WARP_SETTLE_CHECKS={{ openbao_warp_settle_checks | default(2) }}
 ExecStart={{ openbao_script_dir | default('/etc/openbao/scripts') }}/openbao-warp-reachability.sh
 
 [Install]
