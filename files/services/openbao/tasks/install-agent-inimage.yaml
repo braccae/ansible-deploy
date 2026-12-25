@@ -76,6 +76,19 @@
   changed_when: false
   failed_when: false
 
+- name: Check whether the in-image certificate installer path unit is loaded
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - "-p"
+      - LoadState
+      - "--value"
+      - "openbao-cert-install@{{ openbao_agent_inimage_instance }}.path"
+  register: openbao_agent_inimage_cert_unit_state
+  changed_when: false
+  failed_when: false
+
 - name: Restart the in-image OpenBao agent after credential changes
   ansible.builtin.systemd_service:
     name: "openbao-agent@{{ openbao_agent_inimage_instance }}.service"
@@ -83,3 +96,11 @@
   when:
     - (openbao_agent_role_id_file_write is changed) or (openbao_agent_secret_id_file_write is changed)
     - openbao_agent_inimage_unit_state.stdout | default('') | trim == 'loaded'
+
+- name: Restart the in-image certificate installer path after credential changes
+  ansible.builtin.systemd_service:
+    name: "openbao-cert-install@{{ openbao_agent_inimage_instance }}.path"
+    state: restarted
+  when:
+    - (openbao_agent_role_id_file_write is changed) or (openbao_agent_secret_id_file_write is changed)
+    - openbao_agent_inimage_cert_unit_state.stdout | default('') | trim == 'loaded'

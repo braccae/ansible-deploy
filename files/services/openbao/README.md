@@ -1488,20 +1488,39 @@ cert/key/bundle names, container paths) are Ansible variables in
   `bao list auth/approle/role/<role>/secret-id-accessor` and destroy as
   needed. Tested live on the-freezer: rotation wrote a new secret-id, restarted
   the agent, and the agent kept its cached certificate and stayed active.
+* **AppRole secret-ID settings**: the in-image agent keeps its `secret-id`
+  file across restarts, so each agent AppRole is ensured to have
+  `secret_id_num_uses=0`, `secret_id_ttl=0` and `bind_secret_id=true`
+  (reusable, non-expiring secret IDs for reauthentication; the role still has
+  `token_ttl=1h`, `token_max_ttl=4h`, `token_no_default_policy=true`). The
+  play reads each role and only writes the `secret-id-num-uses` /
+  `secret-id-ttl` endpoints when they differ. All five live roles were read back
+  with 0/0/true. Host PKI roles are `host-<short hostname>`; the play asserts
+  the inventory name equals the host's detected `hostname -s` (all five
+  currently match).
 * **In-image contract (future switch)**: `openbao_agent_layout: inimage` is
   implemented in `tasks/install-agent.yaml` +
   `tasks/install-agent-inimage.yaml` against the alma-bootc paths: units
   `openbao-agent@host.service`, `openbao-cert-install@host.service`/`.path`;
   agent user `openbao-agent-host`; config `/etc/openbao-agent/host/agent.hcl`;
   credentials `/var/lib/openbao/host/{role-id,secret-id}` (0640
-  root:openbao-agent-host); staging `/var/lib/openbao/host/staging/`;
-  image identity helper `/usr/libexec/openbao/host-identity` writing
+  root:openbao-agent-host); staging `/var/lib/openbao/host/staging/`; image
+  identity helper `/usr/libexec/openbao/host-identity` +
+  `openbao-host-identity.service` writing
   `/run/openbao-agent/host/identity.json` (`fqdn`, `short_name`, `ips`); leaf
   `/etc/pki/tls/certs/host.crt` + `/etc/pki/tls/private/host.key`; root anchor
-  `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem`. The in-image branch
-  does not install the container identity helper or quadlet. It is not run
-  live yet because those units are not landed; the live fleet stays on
-  `openbao_agent_layout: container`.
+  `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem`; image-published
+  container trust at `/var/lib/openbao/container-trust`. The agent normalizes
+  `agent.hcl` and AppRole files to `0640 root:openbao-agent-host` at start;
+  after Ansible writes credential files it restarts
+  `openbao-agent@host.service` and `openbao-cert-install@host.path` when those
+  units are loaded (or a reboot does). The image owns unenrollment
+  (`/usr/sbin/openbao-unenroll-host`) and status
+  (`/usr/sbin/openbao-agent-status host`); an unreadable root cert at
+  `kv/data/homelab/pki/root-ca` shows as a template error in the agent journal.
+  The in-image branch does not install the container identity helper or
+  quadlet. It is not run live yet because those units are not landed; the live
+  fleet stays on `openbao_agent_layout: container`.
 
 ### Live rollout evidence (2026-12-24)
 
@@ -1524,6 +1543,9 @@ cert/key/bundle names, container paths) are Ansible variables in
   (permission granted); requesting `pki-host/issue/host-ping` returned 403;
   reading `kv/data/homelab/pki/root-ca` returned 200 with the certificate;
   reading `kv/data/media/audiomuse/postgres` returned 403.
+* Short-hostname and reusable-secret-ID check: all five inventory names equal
+  the hosts' detected `hostname -s`; all five AppRoles read back
+  `secret_id_num_uses=0`, `secret_id_ttl=0`, `bind_secret_id=true`.
 * `ansible-lint openbao.yaml` (production profile) passed with 0 failures;
   `ansible-playbook openbao.yaml --syntax-check` passed.
 * Note on live drift: the-freezer's existing `agent.hcl` also had an

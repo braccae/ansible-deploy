@@ -11,6 +11,8 @@
 
 - name: Build the allowed DNS names for {{ openbao_pki_host }}
   ansible.builtin.set_fact:
+    openbao_pki_host_short_name: >-
+      {{ openbao_pki_host_probe.stdout.split('\n')[1] | default(openbao_pki_host) | trim }}
     openbao_pki_host_dns_names: >-
       {%- set lines = openbao_pki_host_probe.stdout.split('\n') -%}
       {%- set names = [] -%}
@@ -26,6 +28,16 @@
     that:
       - openbao_pki_host_dns_names | length > 0
     fail_msg: "Could not detect DNS names for {{ openbao_pki_host }}."
+    quiet: true
+
+- name: Require the inventory name to match the host short name for {{ openbao_pki_host }}
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_host_short_name == openbao_pki_host
+    fail_msg: >-
+      Inventory host {{ openbao_pki_host }} does not match the detected short
+      hostname {{ openbao_pki_host_short_name }}; the in-image PKI role
+      convention is host-<short hostname>.
     quiet: true
 
 - name: Set the PKI role and policy names for {{ openbao_pki_host }}
@@ -243,11 +255,61 @@
   changed_when: true
   no_log: true
 
+- name: Remember the AppRole settings for {{ openbao_pki_host }}
+  ansible.builtin.set_fact:
+    openbao_pki_approle_role_data: >-
+      {{ (openbao_pki_approle_role.stdout | from_json).data
+         if openbao_pki_approle_role.rc == 0
+         else {'token_policies': ['openbao-agent-ssh-ca'],
+               'secret_id_num_uses': 0,
+               'secret_id_ttl': 0} }}
+
+- name: Ensure the AppRole secret ID is reusable for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}/secret-id-num-uses"
+      - secret_id_num_uses=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_approle_role_data.secret_id_num_uses | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
+- name: Ensure the AppRole secret ID does not expire for {{ openbao_pki_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_approle_role_name }}/secret-id-ttl"
+      - secret_id_ttl=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_approle_role_data.secret_id_ttl | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
 - name: Remember the AppRole policies for {{ openbao_pki_host }}
   ansible.builtin.set_fact:
     openbao_pki_approle_policies_current: >-
-      {{ (openbao_pki_approle_role.stdout | from_json).data.token_policies
-         if openbao_pki_approle_role.rc == 0 else ['openbao-agent-ssh-ca'] }}
+      {{ openbao_pki_approle_role_data.token_policies | default([]) }}
 
 - name: Decide whether the AppRole needs the PKI policy for {{ openbao_pki_host }}
   ansible.builtin.set_fact:
