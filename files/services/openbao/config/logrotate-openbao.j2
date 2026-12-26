@@ -1,0 +1,12 @@
+# Managed by Ansible (ansible-deploy openbao).
+{{ openbao_server_root }}/logs/audit.log {
+    su {{ openbao_user | default('vault') }} {{ openbao_user | default('vault') }}
+    daily
+    maxsize {{ openbao_audit_log_maxsize | default('100M') }}
+    rotate {{ openbao_audit_log_rotate | default(14) }}
+    nodateext
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

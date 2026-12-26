@@ -32,6 +32,8 @@
   become: true
   vars:
     openbao_server_root: /var/appdata/openbao
+    openbao_audit_log_maxsize: 100M
+    openbao_audit_log_rotate: 14
     openbao_server_enabled: true
     openbao_user: vault
     openbao_user_home: /var/lib/vault
@@ -348,10 +350,11 @@
     openbao_pki_policy_prefix: "openbao-agent-pki-"
     # Per-host AppRole names: the-freezer keeps openbao-agent; the others are
     # openbao-agent-<host>. Existing token_policies are preserved; the PKI
-    # policy is appended.
+    # and token self-service policies are appended.
     openbao_agent_approle_role_prefix: openbao-agent
     openbao_agent_approle_role_overrides:
       the-freezer: openbao-agent
+    openbao_agent_token_self_policy: openbao-agent-token-self
     openbao_approle_enroll: true
     openbao_approle_rotate_secret_ids: false
     # Agent layout is set per host in inventory/hosts.yml: "inimage" on the
