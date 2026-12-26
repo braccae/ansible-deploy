@@ -251,6 +251,40 @@
     mode: "0755"
   when: openbao_seal_enabled | default(false) | bool
 
+- name: Ensure SELinux fcontext for OpenBao audit logs allows logrotate
+  community.general.sefcontext:
+    target: "{{ openbao_server_root }}/logs(/.*)?"
+    setype: var_log_t
+    state: present
+  when: ansible_selinux.status | default('disabled') == 'enabled'
+
+- name: Restore SELinux context on the OpenBao logs directory
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -R
+      - -v
+      - "{{ openbao_server_root }}/logs"
+  when: ansible_selinux.status | default('disabled') == 'enabled'
+  register: openbao_logs_restorecon
+  changed_when: openbao_logs_restorecon.stdout | trim | length > 0
+
+- name: Ensure the logrotate drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/logrotate.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the OpenBao audit logrotate configuration
+  ansible.builtin.template:
+    src: files/services/openbao/config/logrotate-openbao.j2
+    dest: /etc/logrotate.d/openbao
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Ensure the borgmatic drop-in directory exists
   ansible.builtin.file:
     path: /etc/borgmatic.d

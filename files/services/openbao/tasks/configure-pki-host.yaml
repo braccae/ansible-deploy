@@ -240,7 +240,7 @@
       - bao
       - write
       - "auth/approle/role/{{ openbao_approle_role_name }}"
-      - token_policies=openbao-agent-ssh-ca
+      - "token_policies=openbao-agent-ssh-ca,{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}"
       - token_no_default_policy=true
       - token_ttl=1h
       - token_max_ttl=4h
@@ -260,7 +260,7 @@
     openbao_pki_approle_role_data: >-
       {{ (openbao_pki_approle_role.stdout | from_json).data
          if openbao_pki_approle_role.rc == 0
-         else {'token_policies': ['openbao-agent-ssh-ca'],
+         else {'token_policies': ['openbao-agent-ssh-ca', openbao_agent_token_self_policy | default('openbao-agent-token-self')],
                'secret_id_num_uses': 0,
                'secret_id_ttl': 0} }}
 

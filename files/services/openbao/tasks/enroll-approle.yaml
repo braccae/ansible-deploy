@@ -25,6 +25,74 @@
     quiet: true
   no_log: true
 
+- name: Ensure the OpenBao policy directory exists for AppRole enrollment
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the agent token self-service policy definition
+  ansible.builtin.copy:
+    src: files/services/openbao/config/policies/agent-token-self.hcl
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed agent token self-service policy definition
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}.hcl"
+  register: openbao_agent_token_self_policy_file
+
+- name: Read the current agent token self-service policy
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_agent_token_self_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the agent token self-service policy
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}"
+      - "/openbao/config/policies/{{ openbao_agent_token_self_policy | default('openbao-agent-token-self') }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_agent_token_self_policy_current.rc != 0 or
+    (openbao_agent_token_self_policy_current.stdout | trim) !=
+    (openbao_agent_token_self_policy_file.content | b64decode | trim)
+  changed_when: true
+  no_log: true
+
 - name: Initialise the AppRole enrollment map
   ansible.builtin.set_fact:
     openbao_approle_enrollment: {}

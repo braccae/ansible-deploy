@@ -1657,6 +1657,45 @@ existing container credentials were left untouched.
   render `/var/lib/vault/openbao-agent/rendered/{host.crt,host.key,
   host-bundle.pem,ssh-user-ca.pub}`; the rotated host leaf verifies against
   the root anchor with the intermediate from `host.crt`.
+
+### Agent token self-renewal and audit logrotate (2026-12-26)
+
+* **Incident**: all five host agent AppRoles (`openbao-agent` and
+  `openbao-agent-{likes-it-cold,chuck,larry,ping}`) set
+  `token_no_default_policy=true` and only held their workload policies
+  (`openbao-agent-ssh-ca`, `openbao-agent-pki-<host>`, and
+  `openbao-agent-audiomuse` on `the-freezer`). None granted
+  `auth/token/renew-self` or `auth/token/lookup-self`, so when agents
+  attempted token renewal OpenBao returned `403 permission denied` and the
+  in-image agents spin-looped `auth/token/renew-self` at ~2,000+ req/s.
+  Without log rotation on `/var/appdata/openbao/logs/audit.log`, the audit log
+  grew to 456 GB and filled `/var` to 100%.
+* **Least-privilege policy fix**: added
+  `config/policies/agent-token-self.hcl` (policy
+  `openbao-agent-token-self`), granting only `auth/token/lookup-self`
+  (`read`) and `auth/token/renew-self` (`update`), matching the repo's
+  `token_no_default_policy=true` convention used by the JWT/OIDC policies
+  (without enabling the broader built-in `default` policy).
+  `tasks/enroll-approle.yaml` / `enroll-approle-host.yaml` write the policy
+  and attach it to every host in `openbao_agent` while preserving existing
+  policies; `tasks/configure-pki-host.yaml` includes it when creating new
+  AppRoles.
+* **Audit logrotate**: `tasks/install-server.yaml` installs
+  `/etc/logrotate.d/openbao` from `config/logrotate-openbao.j2`
+  (`su vault vault`, `daily`, `maxsize 100M`, `rotate 14`, `nodateext`,
+  `compress`, `missingok`, `notifempty`, `copytruncate`) and sets SELinux
+  fcontext `var_log_t` on `/var/appdata/openbao/logs(/.*)?` (plus
+  `restorecon`) so `logrotate.service` (`logrotate_t` under SELinux
+  enforcing) can rotate the audit log while OpenBao (`spc_t`) continues
+  writing to it.
+* **Live verification**: applied via Ansible, restarted `openbao-agent@host`
+  on `the-freezer`/`likes-it-cold`/`chuck`/`larry` and `openbao-agent` on
+  `ping` (all five logged `agent.auth.handler: renewed auth token`), verified
+  `logrotate -d` and a real `systemctl start logrotate.service` run (exit 0,
+  rotated and compressed to `audit.log.1.gz`), confirmed least-privilege with a
+  throwaway `openbao-agent-token-self` token (`lookup-self` and `renew-self`
+  succeeded, `cubbyhole/test` denied), and verified zero
+  `auth/token/renew-self` errors and zero failed systemd units.
 * **Remaining image-side issues**: the alma-bootc `openbao-agent@host` runs
   the RPM `bao` 2.6.6-1.el10_3 while the server is OpenBao 2.7.4 (the agent
   logs a version-mismatch note but works). The image's own
