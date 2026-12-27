@@ -1,0 +1,139 @@
+---
+# Rootless service user that owns all centraldb containers and socket proxies.
+# Fleet uid/gid 2500 (`db`), kept in sync with tasks/init/users.yaml and
+# roles/pg19.
+centraldb_user: db
+centraldb_group: db
+centraldb_uid: 2500
+centraldb_gid: 2500
+
+# Subordinate id range for rootless Podman (fleet convention: uid * 1000).
+centraldb_subid_start: "{{ centraldb_uid | int * 1000 }}"
+centraldb_subid_count: 65536
+
+centraldb_home: "/var/home/{{ centraldb_user }}"
+centraldb_appdata_root: "{{ centraldb_home }}/appdata"
+
+# Service enablement toggles. All four services (postgres, documentdb-gateway,
+# influx, mariadb) have their rootless Quadlets, systemd-socket-proxyd units,
+# and %h/appdata/<service>/{data,config} directories deployed under the db user.
+# Only enabled services have their sockets/containers started and firewalld
+# ports opened by default.
+centraldb_start_postgres: true
+centraldb_start_documentdb_gateway: true
+centraldb_start_influx: false
+centraldb_start_mariadb: false
+
+# Container images.
+centraldb_postgres_image: ghcr.io/braccae/postgresql:hard
+centraldb_postgres_auto_update: true
+centraldb_influx_image: docker.io/influxdb:3-core
+centraldb_mariadb_image: docker.io/mariadb:lts
+
+# Host paths following the rootless appdata convention:
+#   %h/appdata/<service>/{data,config}
+# Never /var/appdata (reserved for rootful services).
+centraldb_postgres_data_dir: "{{ centraldb_appdata_root }}/postgres/data"
+centraldb_postgres_config_dir: "{{ centraldb_appdata_root }}/postgres/config"
+centraldb_postgres_dumps_dir: "{{ centraldb_appdata_root }}/postgres/dumps"
+centraldb_postgres_legacy_data_dir: "{{ centraldb_appdata_root }}/postgres/data19"
+centraldb_postgres_socket_dir: /run/postgres
+
+centraldb_documentdb_data_dir: "{{ centraldb_appdata_root }}/documentdb-gateway/data"
+centraldb_documentdb_config_dir: "{{ centraldb_appdata_root }}/documentdb-gateway/config"
+
+centraldb_influx_data_dir: "{{ centraldb_appdata_root }}/influx/data"
+centraldb_influx_config_dir: "{{ centraldb_appdata_root }}/influx/config"
+
+centraldb_mariadb_data_dir: "{{ centraldb_appdata_root }}/mariadb/data"
+centraldb_mariadb_config_dir: "{{ centraldb_appdata_root }}/mariadb/config"
+centraldb_mariadb_legacy_data_dir: /var/appdata/mariadb/data
+centraldb_mariadb_socket_dir: /run/mariadb
+
+# Network ingress via systemd-socket-proxyd in the host network namespace.
+# Only bind loopback plus host addresses in the configured private/lab
+# prefixes (LAN 10.8.10.0/24, OCI VCN 10.16.0.0/24, WARP mesh 10.64.0.0/24) -
+# never 0.0.0.0.
+centraldb_tcp_address_prefixes:
+  - '10.8.10.'
+  - '10.16.0.'
+  - '10.64.'
+centraldb_tcp_addresses: >-
+  {{
+    (ansible_all_ipv4_addresses | default([])
+     | select('match', '^(' ~ (centraldb_tcp_address_prefixes | map('regex_escape') | join('|')) ~ ')')
+     | list)
+    + ['127.0.0.1']
+  }}
+
+centraldb_lab_networks:
+  - 10.8.10.0/24
+  - 10.16.0.0/24
+  - 10.64.0.0/24
+
+# Secondary host loopback address used strictly as the private pasta backend
+# for services whose TCP proxy must forward over TCP rather than a Unix socket
+# (postgres so TCP traffic always hits pg_hba host rules while documentdb-gateway
+# uses local peer over /run/postgres; influx and documentdb-gateway because
+# neither listens on a Unix domain socket). MariaDB forwards directly to its
+# bind-mounted Unix socket (/run/mariadb/mysqld.sock) with zero PublishPort.
+centraldb_backend_loopback: 127.0.0.2
+
+centraldb_postgres_port: 5432
+centraldb_postgres_tcp_port: 5432
+centraldb_documentdb_port: 10260
+centraldb_documentdb_tcp_port: 10260
+centraldb_influx_port: 24534
+centraldb_influx_tcp_port: 24534
+centraldb_mariadb_port: 3306
+centraldb_mariadb_tcp_port: 3306
+
+centraldb_configure_firewalld: true
+centraldb_socket_proxyd: /usr/lib/systemd/systemd-socket-proxyd
+
+# Extra PostgreSQL GUCs rendered as PG_CONF_<UPPER-KEY>.
+centraldb_postgres_settings: {}
+
+# Credentials (sourced from vaulted inventory vars; never hardcoded).
+centraldb_postgres_admin_password: >-
+  {{
+    (central_db.secrets.POSTGRES_ROOT_PASS | default(''))
+    if (central_db is defined and central_db.secrets is defined)
+    else ''
+  }}
+centraldb_documentdb_admin_password: >-
+  {{
+    (central_db.secrets.MONGO_DB_ROOT | default(''))
+    if (central_db is defined and central_db.secrets is defined)
+    else ''
+  }}
+centraldb_mariadb_root_password: >-
+  {{
+    (central_db.secrets.MARIADB_ROOT_PASS | default(''))
+    if (central_db is defined and central_db.secrets is defined)
+    else ''
+  }}
+centraldb_mariadb_user: ""
+centraldb_mariadb_password: ""
+centraldb_mariadb_database: ""
+
+# Safety guard: refuse to stop legacy rootful units or initialize an empty
+# cluster when legacy data exists (data19 or /var/appdata/mariadb/data) and the
+# new %h/appdata/<service>/data directory is not yet populated. Set to true
+# ONLY after explicitly migrating/merging data or for an intentional fresh init.
+centraldb_allow_fresh_init: false
+
+# Retire legacy rootful central_db quadlets, containers, pods, and unit masks
+# before starting rootless units so rootful and rootless DBs cannot coexist.
+centraldb_cleanup_rootful: true
+
+# Optionally retire the parallel rootless pg19 instance (port 5433) on hosts
+# once all databases and clients have been consolidated onto centraldb (5432).
+# Keeps /var/home/db/appdata/pg19 intact; only stops/removes the pg19 units.
+centraldb_retire_pg19: false
+
+# Install borgmatic drop-in and encrypted systemd credential for PostgreSQL.
+centraldb_configure_backups: true
+
+# Run post-deploy checks.
+centraldb_verify: true

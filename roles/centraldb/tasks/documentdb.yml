@@ -1,0 +1,126 @@
+---
+# Configure the DocumentDB extension and Mongo-compatible admin role inside
+# rootless PostgreSQL. podman_container_exec reports supports_check_mode=True
+# but still runs commands, so skip runtime tasks in --check mode.
+
+- name: Wait for rootless PostgreSQL to accept connections
+  become: true
+  become_user: "{{ centraldb_user }}"
+  containers.podman.podman_container_exec:
+    name: postgres
+    argv:
+      - /usr/lib/postgresql/19/bin/pg_isready
+      - -h
+      - /run/postgresql
+      - -d
+      - postgres
+      - -U
+      - postgres
+  register: centraldb_pg_ready
+  until: centraldb_pg_ready.rc == 0
+  retries: 60
+  delay: 2
+  changed_when: false
+
+- name: Check whether the DocumentDB extension is installed
+  become: true
+  become_user: "{{ centraldb_user }}"
+  containers.podman.podman_container_exec:
+    name: postgres
+    argv:
+      - /usr/lib/postgresql/19/bin/psql
+      - -h
+      - /run/postgresql
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -tA
+      - -c
+      - "SELECT 1 FROM pg_extension WHERE extname = 'documentdb'"
+  register: centraldb_documentdb_extension_check
+  failed_when: centraldb_documentdb_extension_check.rc != 0
+  changed_when: false
+
+- name: Initialize DocumentDB extension in the postgres database
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_documentdb_extension_check.stdout | trim != '1'
+  containers.podman.podman_container_exec:
+    name: postgres
+    argv:
+      - /usr/lib/postgresql/19/bin/psql
+      - -h
+      - /run/postgresql
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - "CREATE EXTENSION IF NOT EXISTS documentdb CASCADE;"
+  register: centraldb_documentdb_extension
+  failed_when: centraldb_documentdb_extension.rc != 0
+  changed_when: true
+
+- name: Check for the DocumentDB admin user
+  become: true
+  become_user: "{{ centraldb_user }}"
+  containers.podman.podman_container_exec:
+    name: postgres
+    argv:
+      - /usr/lib/postgresql/19/bin/psql
+      - -h
+      - /run/postgresql
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -tA
+      - -c
+      - "SELECT 1 FROM pg_roles WHERE rolname = 'mongo_admin'"
+  register: centraldb_documentdb_admin_user
+  failed_when: centraldb_documentdb_admin_user.rc != 0
+  changed_when: false
+
+# The SQL superuser `admin` already exists on these hosts, DocumentDB reserves
+# `root`, and BlockedRolePrefixes rejects names starting with `documentdb`, so
+# the Mongo-compatible admin user is `mongo_admin`. SQL is passed on stdin so
+# the password never appears in argv.
+- name: Create DocumentDB admin user
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when:
+    - centraldb_documentdb_admin_user.stdout | trim != '1'
+    - centraldb_documentdb_admin_password | length > 0
+  no_log: true
+  vars:
+    centraldb_documentdb_admin_spec:
+      createUser: mongo_admin
+      pwd: "{{ centraldb_documentdb_admin_password }}"
+      roles:
+        - role: readWriteAnyDatabase
+          db: admin
+        - role: clusterAdmin
+          db: admin
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - postgres
+      - /usr/lib/postgresql/19/bin/psql
+      - -h
+      - /run/postgresql
+      - -U
+      - postgres
+      - -d
+      - postgres
+      - -v
+      - ON_ERROR_STOP=1
+      - -tA
+    stdin: >-
+      SELECT documentdb_api.create_user($ddb${{ centraldb_documentdb_admin_spec | to_json }}$ddb$);
+    chdir: /tmp
+  changed_when: true

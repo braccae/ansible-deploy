@@ -20,9 +20,9 @@ Network=pasta
 # service user, so the bind-mounted data and socket directories stay owned by
 # {{ pg19_user }} on the host.
 UserNS=keep-id:uid=999,gid=999
-Volume={{ pg19_data_dir }}:/var/lib/postgresql/data:Z
+Volume=%h/appdata/pg19/data:/var/lib/postgresql/data:Z
 Volume={{ pg19_socket_dir }}:/run/postgresql:z
-Volume={{ pg19_conf_dir }}:/etc/pg19:Z,ro
+Volume=%h/appdata/pg19/config:/etc/pg19:Z,ro
 Environment=PG_CONF_HBA_FILE=/etc/pg19/pg_hba.conf
 Environment=PG_CONF_LISTEN_ADDRESSES=127.0.0.1
 Environment=PG_CONF_PORT={{ pg19_pg_port }}

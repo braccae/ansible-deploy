@@ -1,4 +1,5 @@
 ---
-# Compatibility shim for db.yml, which still includes tasks/init-centraldb.yml.
-- name: Setup Central DB
-  ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml
+# Compatibility shim for callers still including tasks/init-centraldb.yml.
+- name: Setup Rootless Central DB
+  ansible.builtin.include_role:
+    name: centraldb

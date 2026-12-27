@@ -7,11 +7,11 @@
     "internal_role"
   ],
   "PostgresHostName": "/var/run/postgresql",
-  "PostgresPort": 5432,
+  "PostgresPort": {{ centraldb_postgres_port }},
   "PostgresDatabase": "postgres",
   "PostgresSystemUser": "postgres",
   "PostgresDataUser": "postgres",
-  "GatewayListenPort": 10260,
+  "GatewayListenPort": {{ centraldb_documentdb_port }},
   "EnforceTls": false,
   "DynamicConfigurationFile": "/etc/documentdb/gateway/HostConfiguration.json",
   "HostConfigurationWatchIntervalMs": 1000,

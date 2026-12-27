@@ -1,0 +1,10 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# MariaDB listens only on the bind-mounted Unix socket; host TCP ingress is
+# owned by mariadb-tcp.socket and forwarded by systemd-socket-proxyd.
+[mysqld]
+socket=/run/mariadb/mysqld.sock
+pid-file=/tmp/mysqld.pid
+skip-networking
+
+[client]
+socket=/run/mariadb/mysqld.sock

@@ -1,0 +1,15 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# TCP ingress for rootless InfluxDB 3 Core via systemd-socket-proxyd.
+[Unit]
+Description=InfluxDB 3 Core TCP ingress socket (systemd socket proxy)
+Documentation=https://github.com/braccae/ansible-deploy
+
+[Socket]
+{% for address in centraldb_tcp_addresses %}
+ListenStream={{ address }}:{{ centraldb_influx_tcp_port }}
+{% endfor %}
+FreeBind=true
+Service=influx-tcp-proxy.service
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,40 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Rootless Quadlet for InfluxDB 3 Core, owned by {{ centraldb_user }}.
+[Unit]
+Description=InfluxDB 3 Core Central Database (rootless)
+Documentation=https://github.com/braccae/ansible-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=influx
+Image={{ centraldb_influx_image }}
+AutoUpdate=registry
+# Egress plus a loopback-only backend for influx-tcp-proxy.service.
+Network=pasta
+PublishPort={{ centraldb_backend_loopback }}:{{ centraldb_influx_port }}:{{ centraldb_influx_port }}
+# Official influxdb:3-core runs as uid/gid 1500 (influxdb3). Map 1500:1500
+# to host {{ centraldb_user }} ({{ centraldb_uid }}:{{ centraldb_gid }}).
+UserNS=keep-id:uid=1500,gid=1500
+Volume=%h/appdata/influx/data:/var/lib/influxdb3/data:Z
+Volume=%h/appdata/influx/config:/var/lib/influxdb3/config:Z
+Environment=INFLUXDB3_HTTP_BIND_ADDR=0.0.0.0:{{ centraldb_influx_port }}
+Environment=INFLUXDB3_OBJECT_STORE=file
+Environment=INFLUXDB3_NODE_IDENTIFIER_PREFIX=%l
+Environment=INFLUXDB3_DB_DIR=/var/lib/influxdb3/data
+Environment=INFLUXDB3_PLUGIN_DIR=/var/lib/influxdb3/config/plugins
+HealthCmd=curl -f http://127.0.0.1:{{ centraldb_influx_port }}/ping
+HealthStartupInterval=20s
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=20s
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+
+{% if centraldb_start_influx | bool %}
+[Install]
+WantedBy=default.target
+{% endif %}

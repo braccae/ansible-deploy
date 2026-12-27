@@ -1,0 +1,53 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Rootless Quadlet for MariaDB LTS, owned by {{ centraldb_user }}.
+[Unit]
+Description=MariaDB Central Database (rootless)
+Documentation=https://github.com/braccae/ansible-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=mariadb
+Image={{ centraldb_mariadb_image }}
+AutoUpdate=registry
+# Egress only. Host TCP ingress is owned by mariadb-tcp.socket and forwarded
+# to the bind-mounted Unix socket by mariadb-tcp-proxy.service.
+Network=pasta
+# Official mariadb:lts runs as mysql (999:999). Map 999:999 to host
+# {{ centraldb_user }} ({{ centraldb_uid }}:{{ centraldb_gid }}) so appdata
+# and {{ centraldb_mariadb_socket_dir }} stay owned by {{ centraldb_user }}.
+UserNS=keep-id:uid=999,gid=999
+User=999:999
+Volume=%h/appdata/mariadb/data:/var/lib/mysql:Z
+Volume=%h/appdata/mariadb/config:/etc/mysql/conf.d:Z,ro
+Volume={{ centraldb_mariadb_socket_dir }}:/run/mariadb:z
+# Password auth only: never enable MARIADB_MYSQL_LOCALHOST_USER=1 because
+# mariadb-tcp-proxy.service connects over the Unix socket as {{ centraldb_user }}.
+{% if centraldb_mariadb_root_password | length > 0 %}
+Secret=mariadb_root_password,type=env,target=MARIADB_ROOT_PASSWORD
+{% endif %}
+{% if centraldb_mariadb_user | length > 0 %}
+Environment=MARIADB_USER={{ centraldb_mariadb_user }}
+{% endif %}
+{% if centraldb_mariadb_password | length > 0 %}
+Secret=wp-db-pass,type=env,target=MARIADB_PASSWORD
+{% endif %}
+{% if centraldb_mariadb_database | length > 0 %}
+Environment=MARIADB_DATABASE={{ centraldb_mariadb_database }}
+{% endif %}
+Environment=MARIADB_AUTO_UPGRADE=1
+HealthCmd=healthcheck.sh --connect --innodb_initialized || exit 1
+HealthStartupInterval=10s
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=300s
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+
+{% if centraldb_start_mariadb | bool %}
+[Install]
+WantedBy=default.target
+{% endif %}

@@ -1,0 +1,15 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# TCP ingress for rootless PostgreSQL via systemd-socket-proxyd.
+[Unit]
+Description=PostgreSQL Central Database TCP ingress socket (systemd socket proxy)
+Documentation=https://github.com/braccae/ansible-deploy
+
+[Socket]
+{% for address in centraldb_tcp_addresses %}
+ListenStream={{ address }}:{{ centraldb_postgres_tcp_port }}
+{% endfor %}
+FreeBind=true
+Service=postgres-tcp-proxy.service
+
+[Install]
+WantedBy=sockets.target

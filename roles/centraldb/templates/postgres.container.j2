@@ -1,0 +1,55 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Rootless Quadlet for PostgreSQL 19 (hardened), owned by {{ centraldb_user }}.
+[Unit]
+Description=PostgreSQL Central Database (rootless)
+Documentation=https://github.com/braccae/ansible-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=postgres
+Image={{ centraldb_postgres_image }}
+{% if centraldb_postgres_auto_update | bool %}
+AutoUpdate=registry
+{% endif %}
+# Egress plus a loopback-only backend for postgres-tcp-proxy.service.
+# External/LAN/mesh/127.0.0.1 ingress is owned by postgres-tcp.socket in the
+# host network namespace (never 0.0.0.0) and forwarded here so TCP clients
+# always match pg_hba.conf host (scram-sha-256) rules rather than local peer.
+Network=pasta
+PublishPort={{ centraldb_backend_loopback }}:{{ centraldb_postgres_port }}:{{ centraldb_postgres_port }}
+# Map container postgres (999:999) to host {{ centraldb_user }} ({{ centraldb_uid }}:{{ centraldb_gid }}).
+UserNS=keep-id:uid=999,gid=999
+Volume=%h/appdata/postgres/data:/var/lib/postgresql/data:Z
+Volume=%h/appdata/postgres/config:/etc/postgresql:Z,ro
+Volume={{ centraldb_postgres_socket_dir }}:/run/postgresql:z
+Environment=PG_CONF_HBA_FILE=/etc/postgresql/pg_hba.conf
+Environment=PG_CONF_LISTEN_ADDRESSES=*
+Environment=PG_CONF_PORT={{ centraldb_postgres_port }}
+{% for key, value in centraldb_postgres_settings.items() %}
+Environment=PG_CONF_{{ key | upper }}={{ value }}
+{% endfor %}
+{% if centraldb_postgres_admin_password | length > 0 %}
+Secret=central_db_postgres_admin,type=env,target=PG_PASSWORD
+{% endif %}
+Tmpfs=/tmp
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+ShmSize=256m
+HealthCmd=/usr/lib/postgresql/19/bin/pg_isready -h /run/postgresql -U postgres
+HealthStartupInterval=20s
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=60s
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+TimeoutStopSec=120
+
+{% if centraldb_start_postgres | bool %}
+[Install]
+WantedBy=default.target
+{% endif %}

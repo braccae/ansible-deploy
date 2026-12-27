@@ -1,0 +1,12 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Forwards the socket-activated TCP listener to MariaDB's bind-mounted Unix socket.
+[Unit]
+Description=MariaDB Central Database TCP to Unix socket proxy
+Documentation=https://github.com/braccae/ansible-deploy
+Requires=mariadb.service
+After=mariadb.service
+
+[Service]
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 300); do [ -S {{ centraldb_mariadb_socket_dir }}/mysqld.sock ] && exit 0; sleep 1; done; exit 1'
+ExecStart={{ centraldb_socket_proxyd }} {{ centraldb_mariadb_socket_dir }}/mysqld.sock
+TimeoutStartSec=600

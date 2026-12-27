@@ -1,0 +1,39 @@
+---
+# Retire the parallel rootless pg19 instance (port 5433) on hosts that have
+# consolidated all databases and clients onto rootless centraldb (port 5432).
+# Never deletes /var/home/db/appdata/pg19; only stops/removes the systemd units
+# and tmpfiles entry.
+
+- name: Stop and disable pg19 user units
+  become: true
+  become_user: "{{ centraldb_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - pg19-tcp-proxy.service
+    - pg19-tcp.socket
+    - pg19.service
+  failed_when: false
+
+- name: Remove pg19 container
+  become: true
+  become_user: "{{ centraldb_user }}"
+  containers.podman.podman_container:
+    name: pg19
+    state: absent
+    force_delete: true
+  failed_when: false
+
+- name: Remove pg19 quadlet and systemd user unit files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ centraldb_home }}/.config/containers/systemd/pg19.container"
+    - "{{ centraldb_home }}/.config/systemd/user/pg19-tcp.socket"
+    - "{{ centraldb_home }}/.config/systemd/user/pg19-tcp-proxy.service"
+    - /etc/tmpfiles.d/pg19.conf
+  notify: Reload db user systemd
