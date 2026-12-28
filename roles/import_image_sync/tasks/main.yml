@@ -1,0 +1,53 @@
+---
+- name: Ensure rclone is installed
+  ansible.builtin.apt:
+    name: rclone
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Ensure import images destination directory exists
+  ansible.builtin.file:
+    path: "{{ import_image_sync_dest_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy import image sync script
+  ansible.builtin.template:
+    src: sync-import-images.sh.j2
+    dest: "{{ import_image_sync_script_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy import image sync systemd service
+  ansible.builtin.template:
+    src: sync-import-images.service.j2
+    dest: "/etc/systemd/system/{{ import_image_sync_service_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd daemon
+
+- name: Deploy import image sync systemd timer
+  ansible.builtin.template:
+    src: sync-import-images.timer.j2
+    dest: "/etc/systemd/system/{{ import_image_sync_service_name }}.timer"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd daemon
+    - Restart import image sync timer
+
+- name: Flush handlers before enabling timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start import image sync timer
+  ansible.builtin.systemd_service:
+    name: "{{ import_image_sync_service_name }}.timer"
+    enabled: true
+    state: started

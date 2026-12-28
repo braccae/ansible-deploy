@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Managed by Ansible (roles/import_image_sync). Do not edit manually.
+set -euo pipefail
+
+RCLONE_CONFIG="${RCLONE_CONFIG:-{{ import_image_sync_rclone_config }}}"
+RCLONE_REMOTE="${RCLONE_REMOTE:-{{ import_image_sync_rclone_remote }}}"
+DEST_DIR="${DEST_DIR:-{{ import_image_sync_dest_dir }}}"
+LOCK_FILE="${LOCK_FILE:-{{ import_image_sync_lock_file }}}"
+
+if [[ ! -r "$RCLONE_CONFIG" ]]; then
+  echo "ERROR: rclone config not found or unreadable: $RCLONE_CONFIG" >&2
+  exit 1
+fi
+
+mkdir -p "$DEST_DIR"
+
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "Sync already running (lock held: $LOCK_FILE); skipping."
+  exit 0
+fi
+
+rclone_args=(
+  sync
+  --config "$RCLONE_CONFIG"
+  --delete-after
+  --log-level INFO
+  --stats 30s
+  --stats-one-line
+{% for arg in import_image_sync_extra_args %}
+  "{{ arg }}"
+{% endfor %}
+  "$RCLONE_REMOTE"
+  "$DEST_DIR"
+)
+
+exec /usr/bin/rclone "${rclone_args[@]}" "$@"

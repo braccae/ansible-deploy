@@ -1,0 +1,14 @@
+---
+# Configuration for syncing Proxmox import images via rclone on a systemd timer.
+# The rclone configuration file holds credentials and is provisioned out-of-band
+# on the target host (never committed to git).
+
+import_image_sync_rclone_config: /etc/rclone.conf
+import_image_sync_rclone_remote: "ppc-iso-hashed:"
+import_image_sync_dest_dir: /HDD/templates/import
+import_image_sync_script_path: /usr/local/bin/sync-import-images.sh
+import_image_sync_service_name: sync-import-images
+import_image_sync_lock_file: /run/sync-import-images.lock
+import_image_sync_on_calendar: hourly
+import_image_sync_randomized_delay: 5m
+import_image_sync_extra_args: []

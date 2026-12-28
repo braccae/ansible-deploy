@@ -1,0 +1,12 @@
+# Managed by Ansible (roles/import_image_sync). Do not edit manually.
+[Unit]
+Description=Periodically sync Proxmox import images from {{ import_image_sync_rclone_remote }}
+
+[Timer]
+OnCalendar={{ import_image_sync_on_calendar }}
+RandomizedDelaySec={{ import_image_sync_randomized_delay }}
+Persistent=true
+Unit={{ import_image_sync_service_name }}.service
+
+[Install]
+WantedBy=timers.target
