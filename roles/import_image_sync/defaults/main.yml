@@ -4,7 +4,7 @@
 # on the target host (never committed to git).
 
 import_image_sync_rclone_config: /etc/rclone.conf
-import_image_sync_rclone_remote: "ppc-iso-hashed:"
+import_image_sync_rclone_remote: "ppc-isos:/Scratch/import"
 import_image_sync_dest_dir: /HDD/templates/import
 import_image_sync_script_path: /usr/local/bin/sync-import-images.sh
 import_image_sync_service_name: sync-import-images
