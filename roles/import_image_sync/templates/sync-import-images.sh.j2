@@ -20,18 +20,132 @@ if ! flock -n 9; then
   exit 0
 fi
 
-rclone_args=(
-  sync
-  --config "$RCLONE_CONFIG"
-  --delete-after
-  --log-level INFO
-  --stats 30s
-  --stats-one-line
+extra_args=(
 {% for arg in import_image_sync_extra_args %}
   "{{ arg }}"
 {% endfor %}
-  "$RCLONE_REMOTE"
-  "$DEST_DIR"
+  "$@"
 )
 
-exec /usr/bin/rclone "${rclone_args[@]}" "$@"
+{% raw %}
+dry_run=0
+for arg in "${extra_args[@]}"; do
+  case "$arg" in
+    -n|--dry-run|--dry-run=true)
+      dry_run=1
+      ;;
+  esac
+done
+
+lsf_args=(
+  lsf
+  --config "$RCLONE_CONFIG"
+  --recursive
+  --files-only
+)
+if (( ${#extra_args[@]} > 0 )); then
+  lsf_args+=("${extra_args[@]}")
+fi
+lsf_args+=("$RCLONE_REMOTE")
+
+# Abort before touching DEST_DIR if listing the remote fails.
+lsf_output="$(/usr/bin/rclone "${lsf_args[@]}")"
+
+remote_files=()
+if [[ -n "$lsf_output" ]]; then
+  mapfile -t remote_files < <(LC_ALL=C sort <<< "$lsf_output")
+fi
+
+# Flatten remote paths into top-level DEST_DIR filenames (Proxmox import storage
+# only discovers flat files directly under DEST_DIR and ignores subdirectories).
+declare -A basename_count=()
+for rel_path in "${remote_files[@]}"; do
+  [[ -z "$rel_path" ]] && continue
+  base="${rel_path##*/}"
+  basename_count["$base"]=$(( ${basename_count["$base"]:-0} + 1 ))
+done
+
+declare -A expected_files=()
+declare -A dest_to_rel=()
+dest_names=()
+
+for rel_path in "${remote_files[@]}"; do
+  [[ -z "$rel_path" ]] && continue
+  base="${rel_path##*/}"
+  if (( basename_count["$base"] == 1 )); then
+    dest_name="$base"
+  else
+    dest_name="${rel_path//\//-}"
+  fi
+
+  if [[ -n "${expected_files[$dest_name]+x}" ]]; then
+    path_hash="$(printf '%s' "$rel_path" | sha1sum | cut -c1-8)"
+    if [[ "$dest_name" == *.* ]]; then
+      dest_name="${dest_name%.*}-${path_hash}.${dest_name##*.}"
+    else
+      dest_name="${dest_name}-${path_hash}"
+    fi
+  fi
+
+  expected_files["$dest_name"]=1
+  dest_to_rel["$dest_name"]="$rel_path"
+  dest_names+=("$dest_name")
+done
+
+remote_base="${RCLONE_REMOTE%/}"
+copy_failed=0
+
+for dest_name in "${dest_names[@]}"; do
+  rel_path="${dest_to_rel[$dest_name]}"
+  if [[ "$remote_base" == *: ]]; then
+    src="${remote_base}${rel_path}"
+  else
+    src="${remote_base}/${rel_path}"
+  fi
+
+  dest_path="$DEST_DIR/$dest_name"
+  if [[ -d "$dest_path" ]]; then
+    if (( dry_run != 0 )); then
+      echo "INFO  : DRY-RUN: would remove conflicting directory: $dest_path"
+    else
+      rm -rf -- "$dest_path"
+      echo "INFO  : Removed conflicting directory: $dest_path"
+    fi
+  fi
+
+  copyto_args=(
+    copyto
+    --config "$RCLONE_CONFIG"
+    --log-level INFO
+    --stats 30s
+    --stats-one-line
+  )
+  if (( ${#extra_args[@]} > 0 )); then
+    copyto_args+=("${extra_args[@]}")
+  fi
+  copyto_args+=("$src" "$dest_path")
+
+  if ! /usr/bin/rclone "${copyto_args[@]}"; then
+    echo "ERROR: failed to sync $src -> $dest_path" >&2
+    copy_failed=1
+  fi
+done
+
+if (( copy_failed != 0 )); then
+  echo "ERROR: one or more transfers failed; skipping stale file cleanup." >&2
+  exit 1
+fi
+
+# Delete stale files and any leftover subdirectories only after all copies succeed.
+while IFS= read -r -d '' entry; do
+  entry_name="${entry##*/}"
+  if [[ -d "$entry" || -z "${expected_files[$entry_name]+x}" ]]; then
+    if (( dry_run != 0 )); then
+      echo "INFO  : DRY-RUN: would delete stale entry: $entry"
+    else
+      rm -rf -- "$entry"
+      echo "INFO  : Deleted stale entry: $entry"
+    fi
+  fi
+done < <(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -print0)
+{% endraw %}
