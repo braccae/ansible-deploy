@@ -1,22 +1,11 @@
 ---
-# - name: Test Backup Flow
-#   become: true
-#   hosts: pong
-#   tasks:
-#     - name: Taskfile
-#       ansible.builtin.include_tasks: tasks/init/backup.yml
-
-- name: Proxy Cockpit ws to tailscale
+- name: Configure pong Proxmox host
   become: true
   hosts: pong
-  vars:
-    domain: "https://{{ inventory_hostname }}.{{ secrets.tailscale_subdomain }}.ts.net"
-    upstream: "localhost:9090"
-  tasks:
-    - name: Dropin Caddyfile
-      ansible.builtin.template:
-        dest: /var/home/proxy/appdata/caddy/caddyfile.d/00-cockpit.caddyfile
-        src: templates/configs/caddyfile/caddyfile_https_ts.j2
-        owner: proxy
-        group: proxy
-        mode: '755'
+  roles:
+    - role: import_image_sync
+      tags:
+        - import-image-sync
+    - role: unattended_upgrades
+      tags:
+        - unattended-upgrades

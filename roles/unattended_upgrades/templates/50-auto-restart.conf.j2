@@ -1,0 +1,21 @@
+# Managed by Ansible (roles/unattended_upgrades). Do not edit manually.
+# Automatically restart outdated services after package upgrades.
+$nrconf{restart} = '{{ unattended_upgrades_needrestart_mode }}';
+# Print kernel/microcode notices without waiting for interactive acknowledgement.
+$nrconf{kernelhints} = -1;
+$nrconf{ucodehints} = 0;
+{% if unattended_upgrades_needrestart_proxmox_protect | bool %}
+
+# Do not automatically restart Proxmox guest/cluster/watchdog units that would
+# stop VMs, disrupt pmxcfs, or trip a hardware watchdog; those are handled via
+# scheduled reboots when required.
+$nrconf{override_rc}{qr(^pve-guests\.service$)} = 0;
+$nrconf{override_rc}{qr(^pve-cluster\.service$)} = 0;
+$nrconf{override_rc}{qr(^corosync\.service$)} = 0;
+$nrconf{override_rc}{qr(^pve-container@)} = 0;
+$nrconf{override_rc}{qr(^pve-ha-)} = 0;
+$nrconf{override_rc}{qr(^watchdog-mux\.service$)} = 0;
+{% endif %}
+{% for pattern in unattended_upgrades_needrestart_extra_override_rc %}
+$nrconf{override_rc}{qr({{ pattern }})} = 0;
+{% endfor %}

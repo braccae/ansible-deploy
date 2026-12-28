@@ -1,0 +1,13 @@
+# Managed by Ansible (roles/import_image_sync). Do not edit manually.
+[Unit]
+Description=Sync Proxmox import images from {{ import_image_sync_rclone_remote }}
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists={{ import_image_sync_rclone_config }}
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart={{ import_image_sync_script_path }}

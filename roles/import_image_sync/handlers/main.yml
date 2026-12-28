@@ -1,0 +1,9 @@
+---
+- name: Reload systemd daemon
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Restart import image sync timer
+  ansible.builtin.systemd_service:
+    name: "{{ import_image_sync_service_name }}.timer"
+    state: restarted

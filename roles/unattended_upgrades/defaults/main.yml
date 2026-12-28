@@ -1,0 +1,40 @@
+---
+# Unattended APT upgrades with automatic service restarts (needrestart) and
+# automatic reboots when required.
+
+unattended_upgrades_packages:
+  - unattended-upgrades
+  - needrestart
+
+# Match all enabled APT repositories (Debian, Debian-Security, Debian updates,
+# Proxmox, Tailscale, and any other configured repository).
+unattended_upgrades_origins_patterns:
+  - "origin=*"
+  - "site=*"
+
+unattended_upgrades_package_blacklist: []
+
+unattended_upgrades_auto_fix_interrupted_dpkg: true
+unattended_upgrades_minimal_steps: true
+unattended_upgrades_remove_unused_kernel_packages: true
+unattended_upgrades_remove_new_unused_dependencies: true
+unattended_upgrades_remove_unused_dependencies: true
+
+unattended_upgrades_automatic_reboot: true
+unattended_upgrades_automatic_reboot_with_users: true
+unattended_upgrades_automatic_reboot_time: "04:00"
+
+unattended_upgrades_syslog_enable: true
+unattended_upgrades_syslog_facility: "daemon"
+
+# APT::Periodic intervals (in days).
+unattended_upgrades_update_package_lists: "1"
+unattended_upgrades_download_upgradeable_packages: "1"
+unattended_upgrades_autoclean_interval: "7"
+unattended_upgrades_periodic_interval: "1"
+
+# needrestart mode: 'a' = automatically restart services, 'i' = interactive, 'l' = list only.
+unattended_upgrades_needrestart_mode: "a"
+# Protect Proxmox VM/LXC/cluster units from automatic restarts that would interrupt guests.
+unattended_upgrades_needrestart_proxmox_protect: true
+unattended_upgrades_needrestart_extra_override_rc: []
