@@ -1,6 +1,12 @@
-- name: Setup Central DB
-  hosts: coreos-init
+---
+# Rootless Central DB stack (postgres, documentdb-gateway, influx, mariadb)
+# under the `db` user with systemd-socket-proxyd TCP ingress.
+#
+# Usage:
+#   ansible-playbook db.yml --limit chuck
+#   ansible-playbook db.yml --limit the-freezer
+- name: Setup Rootless Central DB
+  hosts: centraldb
   become: true
-  tasks:
-    - name: Ensure postgres socket directory
-      ansible.builtin.include_tasks: tasks/init-centraldb.yml
+  roles:
+    - role: centraldb

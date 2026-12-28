@@ -9,6 +9,14 @@
 
   tasks:
     # =====================================================================
+    # Central DB (the-freezer, chuck) - rootless db user + socket proxies
+    # =====================================================================
+    - name: Install Central DB (the-freezer, chuck)
+      when: ansible_hostname in ['the-freezer', 'chuck']
+      ansible.builtin.include_role:
+        name: centraldb
+
+    # =====================================================================
     # the-freezer
     # =====================================================================
     - name: Install Crafty (the-freezer)

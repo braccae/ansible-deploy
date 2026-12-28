@@ -1,0 +1,509 @@
+---
+# Rootless Central DB stack owned by the `db` user (uid/gid 2500):
+#   - postgres (5432)
+#   - documentdb-gateway (10260)
+#   - influx (24534)
+#   - mariadb (3306)
+#
+# All persistent data and config follow %h/appdata/<service>/{data,config}
+# (never /var/appdata). Host TCP ingress is owned by systemd user sockets and
+# forwarded via systemd-socket-proxyd.
+
+- name: Look up the rootless db user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ centraldb_user }}"
+    fail_key: false
+  register: centraldb_getent
+
+- name: Create the rootless db group
+  when: centraldb_getent.ansible_facts.getent_passwd[centraldb_user] is none
+  ansible.builtin.group:
+    name: "{{ centraldb_group }}"
+    gid: "{{ centraldb_gid }}"
+    state: present
+
+- name: Create the rootless db user
+  when: centraldb_getent.ansible_facts.getent_passwd[centraldb_user] is none
+  ansible.builtin.user:
+    name: "{{ centraldb_user }}"
+    uid: "{{ centraldb_uid }}"
+    group: "{{ centraldb_group }}"
+    home: "/home/{{ centraldb_user }}"
+    shell: /bin/bash
+    state: present
+
+- name: Check that the existing db user matches the role ids
+  when: centraldb_getent.ansible_facts.getent_passwd[centraldb_user] is not none
+  ansible.builtin.assert:
+    that:
+      - centraldb_getent.ansible_facts.getent_passwd[centraldb_user][1] == centraldb_uid | string
+      - centraldb_getent.ansible_facts.getent_passwd[centraldb_user][2] == centraldb_gid | string
+    fail_msg: >-
+      {{ centraldb_user }} exists as uid/gid
+      {{ centraldb_getent.ansible_facts.getent_passwd[centraldb_user][1] }}:{{
+      centraldb_getent.ansible_facts.getent_passwd[centraldb_user][2] }}, but
+      centraldb is configured for {{ centraldb_uid }}:{{ centraldb_gid }}.
+
+- name: Ensure subordinate uid range for db user
+  ansible.builtin.lineinfile:
+    path: /etc/subuid
+    line: "{{ centraldb_user }}:{{ centraldb_subid_start }}:{{ centraldb_subid_count }}"
+    create: true
+    state: present
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Ensure subordinate gid range for db user
+  ansible.builtin.lineinfile:
+    path: /etc/subgid
+    line: "{{ centraldb_user }}:{{ centraldb_subid_start }}:{{ centraldb_subid_count }}"
+    create: true
+    state: present
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable lingering for db user
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/loginctl
+      - enable-linger
+      - "{{ centraldb_user }}"
+    creates: "/var/lib/systemd/linger/{{ centraldb_user }}"
+
+- name: Ensure db user systemd manager is running
+  ansible.builtin.systemd_service:
+    name: "user@{{ centraldb_uid }}.service"
+    state: started
+
+# Safety guards: run BEFORE tearing down any legacy rootful database units so
+# live data in legacy directories (data19 or /var/appdata/mariadb/data) is
+# never orphaned or overwritten by an accidental fresh init.
+- name: Check target rootless PostgreSQL data directory
+  ansible.builtin.stat:
+    path: "{{ centraldb_postgres_data_dir }}/PG_VERSION"
+  register: centraldb_postgres_target_data
+
+- name: Check legacy rootful PostgreSQL data19 directory
+  ansible.builtin.stat:
+    path: "{{ centraldb_postgres_legacy_data_dir }}/PG_VERSION"
+  register: centraldb_postgres_legacy_data
+
+- name: Guard against abandoning legacy PostgreSQL data19
+  when:
+    - centraldb_start_postgres | bool
+    - centraldb_postgres_legacy_data.stat.exists
+    - not centraldb_postgres_target_data.stat.exists
+    - not (centraldb_allow_fresh_init | bool)
+  ansible.builtin.fail:
+    msg: >-
+      Legacy PostgreSQL cluster exists at {{ centraldb_postgres_legacy_data_dir }}
+      but target rootless data directory {{ centraldb_postgres_data_dir }} is not
+      populated. Migrate or merge existing data into {{ centraldb_postgres_data_dir }}
+      first (or pass -e centraldb_allow_fresh_init=true for an intentional fresh
+      cluster). Legacy rootful units were NOT modified.
+
+- name: Check target rootless MariaDB data directory
+  ansible.builtin.stat:
+    path: "{{ centraldb_mariadb_data_dir }}/mysql"
+  register: centraldb_mariadb_target_data
+
+- name: Check legacy rootful MariaDB data directory
+  ansible.builtin.stat:
+    path: "{{ centraldb_mariadb_legacy_data_dir }}/mysql"
+  register: centraldb_mariadb_legacy_data
+
+- name: Guard against abandoning legacy rootful MariaDB data
+  when:
+    - centraldb_start_mariadb | bool
+    - centraldb_mariadb_legacy_data.stat.exists
+    - not centraldb_mariadb_target_data.stat.exists
+    - not (centraldb_allow_fresh_init | bool)
+  ansible.builtin.fail:
+    msg: >-
+      Legacy MariaDB data exists at {{ centraldb_mariadb_legacy_data_dir }} but
+      target rootless data directory {{ centraldb_mariadb_data_dir }} is not
+      populated. Migrate data first (or pass -e centraldb_allow_fresh_init=true).
+      Legacy rootful units were NOT modified.
+
+- name: Require PostgreSQL admin password before initializing a new cluster
+  when:
+    - centraldb_start_postgres | bool
+    - not centraldb_postgres_target_data.stat.exists
+  ansible.builtin.assert:
+    that:
+      - centraldb_postgres_admin_password | length > 0
+    fail_msg: >-
+      centraldb_postgres_admin_password is empty and {{ centraldb_postgres_data_dir }}
+      is uninitialized. Provide central_db.secrets.POSTGRES_ROOT_PASS in vaulted vars.
+
+- name: Require MariaDB root password before initializing a new MariaDB cluster
+  when:
+    - centraldb_start_mariadb | bool
+    - not centraldb_mariadb_target_data.stat.exists
+  ansible.builtin.assert:
+    that:
+      - centraldb_mariadb_root_password | length > 0
+    fail_msg: >-
+      centraldb_mariadb_root_password is empty and {{ centraldb_mariadb_data_dir }}
+      is uninitialized. Provide central_db.secrets.MARIADB_ROOT_PASS in vaulted vars.
+
+- name: Remove and disable legacy rootful database quadlets and units
+  when: centraldb_cleanup_rootful | bool
+  ansible.builtin.include_tasks: cleanup-rootful.yml
+
+- name: Retire parallel rootless pg19 units
+  when: centraldb_retire_pg19 | bool
+  ansible.builtin.include_tasks: retire-pg19.yml
+
+- name: Ensure db user systemd and rootless appdata directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ centraldb_home }}/.config", mode: '0755' }
+    - { path: "{{ centraldb_home }}/.config/containers", mode: '0755' }
+    - { path: "{{ centraldb_home }}/.config/containers/systemd", mode: '0755' }
+    - { path: "{{ centraldb_home }}/.config/systemd", mode: '0755' }
+    - { path: "{{ centraldb_home }}/.config/systemd/user", mode: '0755' }
+    - { path: "{{ centraldb_appdata_root }}", mode: '0750' }
+    - { path: "{{ centraldb_appdata_root }}/postgres", mode: '0750' }
+    - { path: "{{ centraldb_postgres_data_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_postgres_config_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_postgres_dumps_dir }}", mode: '0750' }
+    - { path: "{{ centraldb_appdata_root }}/documentdb-gateway", mode: '0750' }
+    - { path: "{{ centraldb_documentdb_data_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_documentdb_data_dir }}/tls", mode: '0700' }
+    - { path: "{{ centraldb_documentdb_config_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_appdata_root }}/influx", mode: '0750' }
+    - { path: "{{ centraldb_influx_data_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_influx_config_dir }}", mode: '0750' }
+    - { path: "{{ centraldb_influx_config_dir }}/plugins", mode: '0750' }
+    - { path: "{{ centraldb_appdata_root }}/mariadb", mode: '0750' }
+    - { path: "{{ centraldb_mariadb_data_dir }}", mode: '0700' }
+    - { path: "{{ centraldb_mariadb_config_dir }}", mode: '0750' }
+
+- name: Persist database Unix socket directories across reboots
+  ansible.builtin.copy:
+    content: "d {{ item.path }} 0750 {{ centraldb_user }} {{ centraldb_group }} -\n"
+    dest: "/etc/tmpfiles.d/{{ item.name }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - { name: postgres-socket.conf, path: "{{ centraldb_postgres_socket_dir }}" }
+    - { name: mariadb-socket.conf, path: "{{ centraldb_mariadb_socket_dir }}" }
+
+- name: Ensure database Unix socket directories exist now
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0750'
+  loop:
+    - "{{ centraldb_postgres_socket_dir }}"
+    - "{{ centraldb_mariadb_socket_dir }}"
+
+- name: Install PostgreSQL pg_hba.conf
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: "{{ centraldb_postgres_config_dir }}/pg_hba.conf"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0600'
+  notify: Restart postgres
+
+- name: Install DocumentDB Gateway configuration
+  ansible.builtin.template:
+    src: documentdb-gateway.json.j2
+    dest: "{{ centraldb_documentdb_config_dir }}/SetupConfiguration.json"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0600'
+  notify: Restart documentdb-gateway
+
+- name: Install MariaDB configuration
+  ansible.builtin.template:
+    src: mariadb-custom.cnf.j2
+    dest: "{{ centraldb_mariadb_config_dir }}/custom.cnf"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  notify: Restart mariadb
+
+- name: Create rootless Podman secret for PostgreSQL admin password
+  when: centraldb_postgres_admin_password | length > 0
+  become: true
+  become_user: "{{ centraldb_user }}"
+  no_log: true
+  containers.podman.podman_secret:
+    name: central_db_postgres_admin
+    data: "{{ centraldb_postgres_admin_password }}"
+    state: present
+    skip_existing: false
+
+- name: Create rootless Podman secret for MariaDB root password
+  when: centraldb_mariadb_root_password | length > 0
+  become: true
+  become_user: "{{ centraldb_user }}"
+  no_log: true
+  containers.podman.podman_secret:
+    name: mariadb_root_password
+    data: "{{ centraldb_mariadb_root_password }}"
+    state: present
+    skip_existing: false
+
+- name: Create rootless Podman secret for MariaDB app password
+  when: centraldb_mariadb_password | length > 0
+  become: true
+  become_user: "{{ centraldb_user }}"
+  no_log: true
+  containers.podman.podman_secret:
+    name: wp-db-pass
+    data: "{{ centraldb_mariadb_password }}"
+    state: present
+    skip_existing: false
+
+- name: Configure Borgmatic credentials and drop-in for PostgreSQL
+  when: centraldb_configure_backups | bool
+  block:
+    - name: Create Central DB systemd credential folder
+      ansible.builtin.file:
+        dest: /etc/credstore.encrypted/centraldb
+        owner: root
+        group: root
+        mode: '0750'
+        state: directory
+
+    - name: Add encrypted systemd credential for PostgreSQL admin password
+      when: centraldb_postgres_admin_password | length > 0
+      no_log: true
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: >
+          set -o pipefail &&
+          printf %s "{{ centraldb_postgres_admin_password }}" |
+          systemd-creds encrypt --name=centraldb_postgres - /etc/credstore.encrypted/centraldb/postgres
+        creates: /etc/credstore.encrypted/centraldb/postgres
+
+    - name: Install Borgmatic PostgreSQL core backup drop-in
+      when: "'nobackup' not in group_names"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/services/centraldb/config/backup.yaml"
+        dest: /etc/borgmatic.d/postgres_core.yaml
+        owner: root
+        group: root
+        mode: '0644'
+
+- name: Require at least one non-loopback address for TCP socket proxies
+  ansible.builtin.assert:
+    that:
+      - centraldb_tcp_addresses | length > 1
+    fail_msg: >-
+      None of {{ centraldb_lab_networks | join(', ') }} matches an address on
+      this host, so TCP socket proxies would only bind loopback. Override
+      centraldb_tcp_addresses for this host.
+
+- name: Install rootless PostgreSQL Quadlet
+  ansible.builtin.template:
+    src: postgres.container.j2
+    dest: "{{ centraldb_home }}/.config/containers/systemd/postgres.container"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  notify:
+    - Reload db user systemd
+    - Restart postgres
+
+- name: Install rootless PostgreSQL socket proxy units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  loop:
+    - { src: postgres-tcp.socket.j2, dest: "{{ centraldb_home }}/.config/systemd/user/postgres-tcp.socket" }
+    - { src: postgres-tcp-proxy.service.j2, dest: "{{ centraldb_home }}/.config/systemd/user/postgres-tcp-proxy.service" }
+  notify:
+    - Reload db user systemd
+    - Stop postgres TCP proxy
+    - Restart postgres TCP socket
+
+- name: Install rootless DocumentDB Gateway Quadlet
+  ansible.builtin.template:
+    src: documentdb-gateway.container.j2
+    dest: "{{ centraldb_home }}/.config/containers/systemd/documentdb-gateway.container"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  notify:
+    - Reload db user systemd
+    - Restart documentdb-gateway
+
+- name: Install rootless DocumentDB Gateway socket proxy units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  loop:
+    - { src: documentdb-gateway-tcp.socket.j2, dest: "{{ centraldb_home }}/.config/systemd/user/documentdb-gateway-tcp.socket" }
+    - { src: documentdb-gateway-tcp-proxy.service.j2, dest: "{{ centraldb_home }}/.config/systemd/user/documentdb-gateway-tcp-proxy.service" }
+  notify:
+    - Reload db user systemd
+    - Stop documentdb-gateway TCP proxy
+    - Restart documentdb-gateway TCP socket
+
+- name: Install rootless InfluxDB Quadlet
+  ansible.builtin.template:
+    src: influx.container.j2
+    dest: "{{ centraldb_home }}/.config/containers/systemd/influx.container"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  notify:
+    - Reload db user systemd
+    - Restart influx
+
+- name: Install rootless InfluxDB socket proxy units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  loop:
+    - { src: influx-tcp.socket.j2, dest: "{{ centraldb_home }}/.config/systemd/user/influx-tcp.socket" }
+    - { src: influx-tcp-proxy.service.j2, dest: "{{ centraldb_home }}/.config/systemd/user/influx-tcp-proxy.service" }
+  notify:
+    - Reload db user systemd
+    - Stop influx TCP proxy
+    - Restart influx TCP socket
+
+- name: Install rootless MariaDB Quadlet
+  ansible.builtin.template:
+    src: mariadb.container.j2
+    dest: "{{ centraldb_home }}/.config/containers/systemd/mariadb.container"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  notify:
+    - Reload db user systemd
+    - Restart mariadb
+
+- name: Install rootless MariaDB socket proxy units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: "{{ centraldb_user }}"
+    group: "{{ centraldb_group }}"
+    mode: '0644'
+  loop:
+    - { src: mariadb-tcp.socket.j2, dest: "{{ centraldb_home }}/.config/systemd/user/mariadb-tcp.socket" }
+    - { src: mariadb-tcp-proxy.service.j2, dest: "{{ centraldb_home }}/.config/systemd/user/mariadb-tcp-proxy.service" }
+  notify:
+    - Reload db user systemd
+    - Stop mariadb TCP proxy
+    - Restart mariadb TCP socket
+
+- name: Reload db user systemd manager
+  become: true
+  become_user: "{{ centraldb_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+
+- name: Enable and start enabled database TCP ingress sockets
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: item.enabled | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ item.unit }}"
+    enabled: true
+    state: started
+  loop:
+    - { unit: postgres-tcp.socket, enabled: "{{ centraldb_start_postgres }}" }
+    - { unit: documentdb-gateway-tcp.socket, enabled: "{{ centraldb_start_documentdb_gateway }}" }
+    - { unit: influx-tcp.socket, enabled: "{{ centraldb_start_influx }}" }
+    - { unit: mariadb-tcp.socket, enabled: "{{ centraldb_start_mariadb }}" }
+
+- name: Check whether firewalld is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - firewalld
+  register: centraldb_firewalld
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allow enabled database TCP ports from lab networks in firewalld
+  when:
+    - centraldb_configure_firewalld | bool
+    - centraldb_firewalld.stdout == 'active'
+    - item.0.enabled | bool
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ 'ipv6' if ':' in item.1 else 'ipv4' }}"
+      source address="{{ item.1 }}"
+      port port="{{ item.0.port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: >-
+    {{
+      [
+        {'name': 'postgres', 'port': centraldb_postgres_tcp_port, 'enabled': centraldb_start_postgres},
+        {'name': 'documentdb-gateway', 'port': centraldb_documentdb_tcp_port, 'enabled': centraldb_start_documentdb_gateway},
+        {'name': 'influx', 'port': centraldb_influx_tcp_port, 'enabled': centraldb_start_influx},
+        {'name': 'mariadb', 'port': centraldb_mariadb_tcp_port, 'enabled': centraldb_start_mariadb}
+      ] | product(centraldb_lab_networks) | list
+    }}
+
+- name: Start rootless PostgreSQL
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_postgres | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: postgres.service
+    state: started
+
+- name: Configure DocumentDB runtime in PostgreSQL
+  when:
+    - centraldb_start_postgres | bool
+    - centraldb_start_documentdb_gateway | bool
+    - not ansible_check_mode
+  ansible.builtin.include_tasks: documentdb.yml
+
+- name: Start remaining enabled rootless database services
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: item.enabled | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ item.unit }}"
+    state: started
+  loop:
+    - { unit: documentdb-gateway.service, enabled: "{{ centraldb_start_documentdb_gateway }}" }
+    - { unit: influx.service, enabled: "{{ centraldb_start_influx }}" }
+    - { unit: mariadb.service, enabled: "{{ centraldb_start_mariadb }}" }
+
+- name: Apply pending unit restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify rootless centraldb deployment
+  when:
+    - centraldb_verify | bool
+    - not ansible_check_mode
+  ansible.builtin.include_tasks: verify.yml

@@ -1,0 +1,45 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Rootless Quadlet for DocumentDB Gateway, owned by {{ centraldb_user }}.
+[Unit]
+Description=DocumentDB Gateway for Central Database (rootless)
+Documentation=https://github.com/braccae/ansible-deploy
+Wants=network-online.target postgres.service
+After=network-online.target postgres.service
+
+[Container]
+ContainerName=documentdb-gateway
+Image={{ centraldb_postgres_image }}
+{% if centraldb_postgres_auto_update | bool %}
+AutoUpdate=registry
+{% endif %}
+# Egress plus a loopback-only backend for documentdb-gateway-tcp-proxy.service.
+Network=pasta
+PublishPort={{ centraldb_backend_loopback }}:{{ centraldb_documentdb_port }}:{{ centraldb_documentdb_port }}
+# Map container postgres (999:999) to host {{ centraldb_user }} ({{ centraldb_uid }}:{{ centraldb_gid }})
+# so peer auth over {{ centraldb_postgres_socket_dir }} authenticates as `postgres`.
+UserNS=keep-id:uid=999,gid=999
+Entrypoint=/usr/bin/documentdb-gateway
+Exec=run
+Volume={{ centraldb_postgres_socket_dir }}:/var/run/postgresql:z
+Volume=%h/appdata/documentdb-gateway/data:/var/lib/documentdb-gateway:Z
+Volume=%h/appdata/documentdb-gateway/config/SetupConfiguration.json:/etc/documentdb/gateway/SetupConfiguration.json:ro,z
+Environment=DOCUMENTDB_TLS_STATE_DIR=/var/lib/documentdb-gateway/tls
+Tmpfs=/tmp
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+HealthCmd=/usr/bin/documentdb-gateway check
+HealthStartupInterval=20s
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=5
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+
+{% if centraldb_start_documentdb_gateway | bool %}
+[Install]
+WantedBy=default.target
+{% endif %}

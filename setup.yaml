@@ -48,7 +48,8 @@
       ansible.builtin.include_tasks: files/services/backup/tasks/install.yml
 
     # Container services are reconciled by the dedicated playbooks:
-    #   rootful_services.yaml  - central-db, proxy, technitium (rootful)
-    #   rootless_services.yaml - per-user stacks
+    #   rootful_services.yaml  - proxy, technitium (rootful)
+    #   rootless_services.yaml - per-user stacks (including rootless centraldb)
+    #   db.yml                 - rootless centraldb stack (db user)
     # The old centraldb/crowdsec/caddy includes here ran the proxy with the
     # wrong layout on bootc hosts and are superseded.

@@ -7,10 +7,8 @@
     restore: false
 
   tasks:
-    - name: Install Central DB (the-freezer, chuck)
-      when: ansible_hostname in ['the-freezer', 'chuck']
-      ansible.builtin.include_tasks: files/services/centraldb/tasks/install.yml
-
+    # Central DB (postgres, documentdb-gateway, influx, mariadb) moved to the
+    # rootless `db` user (see roles/centraldb, db.yml, and rootless_services.yaml).
     # Transitional: the per-host proxy instances below are being consolidated
     # onto caddy-public (see the Setup Public Proxy play).
     - name: Install Proxy (the-freezer, chuck)

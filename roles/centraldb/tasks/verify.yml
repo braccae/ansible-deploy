@@ -1,0 +1,139 @@
+---
+# Post-deploy checks for rootless centraldb.
+
+- name: Verify PostgreSQL deployment
+  when: centraldb_start_postgres | bool
+  block:
+    - name: Wait for PostgreSQL Unix socket
+      ansible.builtin.wait_for:
+        path: "{{ centraldb_postgres_socket_dir }}/.s.PGSQL.{{ centraldb_postgres_port }}"
+        state: present
+        timeout: 300
+
+    - name: Check PostgreSQL TCP socket proxy listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnH
+          - "sport = :{{ centraldb_postgres_tcp_port }}"
+      changed_when: false
+      register: centraldb_postgres_listener
+
+    - name: Assert PostgreSQL TCP socket proxy is listening on all configured addresses
+      ansible.builtin.assert:
+        that:
+          - centraldb_postgres_listener.stdout is search(item | regex_escape ~ ':' ~ centraldb_postgres_tcp_port)
+        fail_msg: >-
+          Nothing is listening on {{ item }}:{{ centraldb_postgres_tcp_port }}
+          (found: {{ centraldb_postgres_listener.stdout | trim }}).
+      loop: "{{ centraldb_tcp_addresses }}"
+
+    - name: Inspect rootless postgres container
+      become: true
+      become_user: "{{ centraldb_user }}"
+      containers.podman.podman_container_info:
+        name: postgres
+      register: centraldb_postgres_inspect
+
+    - name: Assert postgres container is rootless with keep-id and read-only rootfs
+      vars:
+        centraldb_pg_info: "{{ centraldb_postgres_inspect.containers | first }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            centraldb_pg_info.HostConfig.Annotations['io.podman.annotations.userns']
+            is search('keep-id')
+          - centraldb_pg_info.HostConfig.ReadonlyRootfs | bool
+
+- name: Verify DocumentDB Gateway deployment
+  when: centraldb_start_documentdb_gateway | bool
+  block:
+    - name: Check DocumentDB Gateway TCP socket proxy listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnH
+          - "sport = :{{ centraldb_documentdb_tcp_port }}"
+      changed_when: false
+      register: centraldb_documentdb_listener
+
+    - name: Assert DocumentDB Gateway TCP socket proxy is listening on all configured addresses
+      ansible.builtin.assert:
+        that:
+          - centraldb_documentdb_listener.stdout is search(item | regex_escape ~ ':' ~ centraldb_documentdb_tcp_port)
+        fail_msg: >-
+          Nothing is listening on {{ item }}:{{ centraldb_documentdb_tcp_port }}
+          (found: {{ centraldb_documentdb_listener.stdout | trim }}).
+      loop: "{{ centraldb_tcp_addresses }}"
+
+    - name: Check DocumentDB Gateway backend connectivity
+      become: true
+      become_user: "{{ centraldb_user }}"
+      containers.podman.podman_container_exec:
+        name: documentdb-gateway
+        argv:
+          - /usr/bin/documentdb-gateway
+          - check
+      changed_when: false
+
+- name: Verify InfluxDB deployment
+  when: centraldb_start_influx | bool
+  block:
+    - name: Check InfluxDB TCP socket proxy listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnH
+          - "sport = :{{ centraldb_influx_tcp_port }}"
+      changed_when: false
+      register: centraldb_influx_listener
+
+    - name: Assert InfluxDB TCP socket proxy is listening on all configured addresses
+      ansible.builtin.assert:
+        that:
+          - centraldb_influx_listener.stdout is search(item | regex_escape ~ ':' ~ centraldb_influx_tcp_port)
+        fail_msg: >-
+          Nothing is listening on {{ item }}:{{ centraldb_influx_tcp_port }}
+          (found: {{ centraldb_influx_listener.stdout | trim }}).
+      loop: "{{ centraldb_tcp_addresses }}"
+
+- name: Verify MariaDB deployment
+  when: centraldb_start_mariadb | bool
+  block:
+    - name: Wait for MariaDB Unix socket
+      ansible.builtin.wait_for:
+        path: "{{ centraldb_mariadb_socket_dir }}/mysqld.sock"
+        state: present
+        timeout: 300
+
+    - name: Check MariaDB TCP socket proxy listener
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -ltnH
+          - "sport = :{{ centraldb_mariadb_tcp_port }}"
+      changed_when: false
+      register: centraldb_mariadb_listener
+
+    - name: Assert MariaDB TCP socket proxy is listening on all configured addresses
+      ansible.builtin.assert:
+        that:
+          - centraldb_mariadb_listener.stdout is search(item | regex_escape ~ ':' ~ centraldb_mariadb_tcp_port)
+        fail_msg: >-
+          Nothing is listening on {{ item }}:{{ centraldb_mariadb_tcp_port }}
+          (found: {{ centraldb_mariadb_listener.stdout | trim }}).
+      loop: "{{ centraldb_tcp_addresses }}"
+
+- name: Verify no legacy rootful central_db quadlets remain
+  when: centraldb_cleanup_rootful | bool
+  ansible.builtin.stat:
+    path: /etc/containers/systemd/central_db
+  register: centraldb_legacy_quadlets
+
+- name: Assert legacy rootful central_db quadlet directory is absent
+  when: centraldb_cleanup_rootful | bool
+  ansible.builtin.assert:
+    that:
+      - not centraldb_legacy_quadlets.stat.exists
+    fail_msg: >-
+      Legacy rootful quadlets still exist at /etc/containers/systemd/central_db.

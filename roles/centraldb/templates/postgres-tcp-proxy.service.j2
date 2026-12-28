@@ -1,0 +1,13 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+# Forwards the socket-activated TCP listener to PostgreSQL's loopback backend
+# so proxied TCP clients always hit pg_hba.conf host (scram-sha-256) rules.
+[Unit]
+Description=PostgreSQL Central Database TCP socket proxy
+Documentation=https://github.com/braccae/ansible-deploy
+Requires=postgres.service
+After=postgres.service
+
+[Service]
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 840); do [ -S {{ centraldb_postgres_socket_dir }}/.s.PGSQL.{{ centraldb_postgres_port }} ] && (exec 3<>/dev/tcp/{{ centraldb_backend_loopback }}/{{ centraldb_postgres_port }}) 2>/dev/null && exit 0; sleep 1; done; exit 1'
+ExecStart={{ centraldb_socket_proxyd }} {{ centraldb_backend_loopback }}:{{ centraldb_postgres_port }}
+TimeoutStartSec=900

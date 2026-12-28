@@ -119,7 +119,7 @@ database password.
 | `pg19_image` | `ghcr.io/braccae/postgresql:hard` | Hardened variant from braccae/databases. |
 | `pg19_auto_update` | `false` | Enable only once the registry tag exists. |
 | `pg19_data_dir` | `/var/home/db/appdata/pg19/data` | Persistent cluster. Never removed by the role. |
-| `pg19_conf_dir` | `/var/home/db/appdata/pg19/conf` | `pg_hba.conf`. |
+| `pg19_conf_dir` | `/var/home/db/appdata/pg19/config` | `pg_hba.conf`. |
 | `pg19_socket_dir` | `/run/pg19` | Recreated at boot by `/etc/tmpfiles.d/pg19.conf`. |
 | `pg19_pg_port` | `5432` | PostgreSQL port inside the container/socket name. |
 | `pg19_tcp_addresses` | loopback + host addresses in `pg19_tcp_address_prefixes` | Addresses bound by the TCP ingress socket. |
@@ -138,7 +138,7 @@ database password.
 /var/home/db/.config/systemd/user/pg19-tcp.socket
 /var/home/db/.config/systemd/user/pg19-tcp-proxy.service
 /var/home/db/appdata/pg19/data          # PGDATA, mode 0700, db:db
-/var/home/db/appdata/pg19/conf/pg_hba.conf
+/var/home/db/appdata/pg19/config/pg_hba.conf
 /run/pg19                              # Unix socket, mode 0750, db:db
 /etc/tmpfiles.d/pg19.conf
 ```

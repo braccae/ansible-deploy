@@ -24,10 +24,10 @@ pg19_container_name: pg19
 # this off until ghcr.io/braccae/postgresql:hard resolves.
 pg19_auto_update: false
 
-# Host paths. The data directory is persistent; the socket directory is a
-# tmpfs path shared between the container and the host.
+# Host paths following the rootless appdata convention:
+#   %h/appdata/<service>/{data,config}
 pg19_data_dir: "{{ pg19_home }}/appdata/pg19/data"
-pg19_conf_dir: "{{ pg19_home }}/appdata/pg19/conf"
+pg19_conf_dir: "{{ pg19_home }}/appdata/pg19/config"
 pg19_socket_dir: /run/pg19
 
 # PostgreSQL listens on pg19_pg_port over the bind-mounted Unix socket.
@@ -42,6 +42,7 @@ pg19_pg_port: 5432
 # addressing differs.
 pg19_tcp_address_prefixes:
   - '10.8.10.'
+  - '10.16.0.'
   - '10.64.'
 pg19_tcp_addresses: >-
   {{
@@ -61,6 +62,7 @@ pg19_tcp_port: 5433
 # see the real client address itself.
 pg19_lab_networks:
   - 10.8.10.0/24
+  - 10.16.0.0/24
   - 10.64.0.0/24
 
 # Open the TCP port in firewalld for the lab networks only, when firewalld is

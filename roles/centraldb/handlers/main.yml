@@ -1,0 +1,135 @@
+---
+- name: Reload system systemd
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Reset failed rootful database units
+  become: true
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - reset-failed
+      - central-db-pod.service
+      - postgres.service
+      - documentdb-gateway.service
+      - influx.service
+      - mariadb.service
+      - mongo.service
+  changed_when: false
+  failed_when: false
+
+- name: Reload db user systemd
+  become: true
+  become_user: "{{ centraldb_user }}"
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+
+- name: Stop postgres TCP proxy
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_postgres | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: postgres-tcp-proxy.service
+    state: stopped
+
+- name: Restart postgres TCP socket
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_postgres | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: postgres-tcp.socket
+    state: restarted
+
+- name: Restart postgres
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_postgres | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: postgres.service
+    state: restarted
+
+- name: Stop documentdb-gateway TCP proxy
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_documentdb_gateway | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: documentdb-gateway-tcp-proxy.service
+    state: stopped
+
+- name: Restart documentdb-gateway TCP socket
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_documentdb_gateway | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: documentdb-gateway-tcp.socket
+    state: restarted
+
+- name: Restart documentdb-gateway
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_documentdb_gateway | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: documentdb-gateway.service
+    state: restarted
+
+- name: Stop influx TCP proxy
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_influx | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: influx-tcp-proxy.service
+    state: stopped
+
+- name: Restart influx TCP socket
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_influx | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: influx-tcp.socket
+    state: restarted
+
+- name: Restart influx
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_influx | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: influx.service
+    state: restarted
+
+- name: Stop mariadb TCP proxy
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_mariadb | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: mariadb-tcp-proxy.service
+    state: stopped
+
+- name: Restart mariadb TCP socket
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_mariadb | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: mariadb-tcp.socket
+    state: restarted
+
+- name: Restart mariadb
+  become: true
+  become_user: "{{ centraldb_user }}"
+  when: centraldb_start_mariadb | bool
+  ansible.builtin.systemd_service:
+    scope: user
+    name: mariadb.service
+    state: restarted

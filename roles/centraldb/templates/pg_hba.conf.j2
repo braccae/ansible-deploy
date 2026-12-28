@@ -1,0 +1,19 @@
+# Managed by Ansible (ansible-deploy role centraldb) - do not edit.
+#
+# Local Unix socket ({{ centraldb_postgres_socket_dir }}, mode 0750 {{ centraldb_user }}:{{ centraldb_group }}):
+# - `postgres` uses peer auth so documentdb-gateway (which requires
+#   passwordless peer auth over the local Unix socket) and local {{ centraldb_user }}
+#   maintenance work without embedding a password.
+# - All other local roles (e.g. `admin` used by Ansible and Borgmatic)
+#   authenticate with scram-sha-256.
+#
+# TCP clients arrive through postgres-tcp.socket -> postgres-tcp-proxy.service
+# -> {{ centraldb_backend_loopback }}:{{ centraldb_postgres_port }}, so they ALWAYS match the host rules below
+# and authenticate with scram-sha-256. Network access is restricted by
+# postgres-tcp.socket ListenStream addresses and firewalld rich rules.
+local   all             postgres                                peer
+local   all             all                                     scram-sha-256
+host    all             all             127.0.0.1/32            scram-sha-256
+host    all             all             ::1/128                 scram-sha-256
+host    all             all             0.0.0.0/0               scram-sha-256
+host    all             all             ::/0                    scram-sha-256

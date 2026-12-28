@@ -1,0 +1,98 @@
+---
+# Remove and disable all legacy rootful database quadlets, containers, pods,
+# systemd units, and masks so rootful and rootless database instances cannot
+# coexist or fight over ports and Unix sockets.
+
+- name: Stop and disable legacy rootful database units
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - documentdb-gateway.service
+    - influx.service
+    - mariadb.service
+    - mongo.service
+    - postgres.service
+    - central-db-pod.service
+  failed_when: false
+  notify:
+    - Reload system systemd
+    - Reset failed rootful database units
+
+- name: Remove legacy rootful database containers
+  become: true
+  containers.podman.podman_container:
+    name: "{{ item }}"
+    state: absent
+    force_delete: true
+  loop:
+    - systemd-documentdb-gateway
+    - systemd-influx
+    - systemd-mariadb
+    - systemd-mongo
+    - systemd-postgres
+  failed_when: false
+
+- name: Remove legacy rootful central-db pod
+  become: true
+  containers.podman.podman_pod:
+    name: systemd-central-db
+    state: absent
+  failed_when: false
+
+- name: Remove legacy rootful central_db quadlet directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/containers/systemd/central_db
+    state: absent
+  notify:
+    - Reload system systemd
+    - Reset failed rootful database units
+
+- name: Remove stale rootful generated unit files and wants symlinks
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/containers/systemd/central-db-pod.service
+    - /etc/containers/systemd/postgres.service
+    - /etc/containers/systemd/documentdb-gateway.service
+    - /etc/containers/systemd/influx.service
+    - /etc/containers/systemd/mariadb.service
+    - /etc/containers/systemd/mongo.service
+    - /etc/containers/systemd/default.target.wants/central-db-pod.service
+    - /etc/containers/systemd/multi-user.target.wants/postgres.service
+    - /etc/containers/systemd/multi-user.target.wants/documentdb-gateway.service
+    - /etc/containers/systemd/multi-user.target.wants/influx.service
+    - /etc/containers/systemd/multi-user.target.wants/mariadb.service
+    - /etc/systemd/system/central-db-pod.service
+    - /etc/systemd/system/postgres.service
+    - /etc/systemd/system/documentdb-gateway.service
+    - /etc/systemd/system/influx.service
+    - /etc/systemd/system/mariadb.service
+    - /etc/systemd/system/mongo.service
+  notify:
+    - Reload system systemd
+    - Reset failed rootful database units
+
+- name: Remove legacy rootful DocumentDB gateway config directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/documentdb-gateway
+    state: absent
+
+- name: Remove legacy rootful PostgreSQL podman secret
+  become: true
+  containers.podman.podman_secret:
+    name: central_db_postgres_admin
+    state: absent
+  failed_when: false
+
+# Flush system systemd reload and failed-unit reset immediately so rootful
+# netavark port forwards and /run/postgres locks are fully cleared before
+# rootless sockets and containers start.
+- name: Apply rootful database cleanup
+  ansible.builtin.meta: flush_handlers
