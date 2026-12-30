@@ -421,7 +421,8 @@
       ansible.builtin.include_tasks: files/services/openbao/tasks/enroll-approle.yaml
 
 - name: OpenBao agent (fleet)
-  # openbao_agent is init plus ping: ping gets no baseline, only the agent.
+  # openbao_agent is init plus standalone agent-only hosts (ping, authentik,
+  # postgres) that receive no shared baseline, only the OpenBao agent.
   hosts: openbao_agent
   become: true
   gather_facts: false
@@ -583,3 +584,17 @@
       ansible.builtin.command:
         argv: [update-ca-trust, extract]
       changed_when: true
+
+- name: OpenBao SSH user CA (sshd-only hosts)
+  hosts: openbao_sshd_ca
+  become: true
+  gather_facts: false
+  vars:
+    openbao_sshd_ca_enabled: true
+    openbao_sshd_reload: true
+    openbao_sshd_ca_public_key: >-
+      {{ hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('') }}
+  tasks:
+    - name: Stage the OpenBao SSH user CA in sshd
+      when: openbao_sshd_ca_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-sshd-ca.yaml

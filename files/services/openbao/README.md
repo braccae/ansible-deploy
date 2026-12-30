@@ -1101,8 +1101,14 @@ The owner decided: the agent runs on every host, rootless.
 | larry | agent | bootc |
 | the-red-raktuber | agent later | not reachable over SSH today |
 | ping | agent + sshd CA | non-bootc, runs DNS/UniFi |
-| caddy-public | ingress only | public TLS for `openbao.mesh.homelabb.cc` |
-| central-db / Postgres VM | **out of scope** | must not be touched |
+| authentik | agent + sshd CA | AlmaLinux 10.3 bootc (`ghcr.io/braccae/postgresql:main`); rootless container agent until image embeds `openbao-agent@host` |
+| postgres | agent + sshd CA | AlmaLinux 10.3 bootc (`ghcr.io/braccae/postgresql:main`); rootless container agent until image embeds `openbao-agent@host` |
+| caddy-public | ingress + sshd CA | AlmaLinux 10.1 bootc; public TLS for `openbao.mesh.homelabb.cc`; needs bootc upgrade/reboot for in-image `openbao-agent@host` |
+| proxmox-backup | agent (standalone) + sshd CA | Debian 13 LXC (`10.8.10.71`); standalone `openbao-agent.service` (`proxmox-backup-server` AppRole) renders TLS + `ssh-user-ca.pub` |
+| truenas | sshd CA | TrueNAS SCALE 27.0.1 (`10.8.10.148`); `TrustedUserCAKeys /mnt/apps/openbao/ssh-user-ca.pub` via `midclt call ssh.update` |
+| pong | sshd CA | Proxmox VE (Debian 13, `10.8.10.5`) |
+| dev-world | sshd CA | local automation/workstation VM (`10.8.10.236`) |
+| central-db | **legacy/retired** | old `192.168.8.219` entry; current Postgres VM is `postgres` (`10.8.10.60`) |
 
 ## Legacy Vault service
 
@@ -1710,6 +1716,48 @@ existing container credentials were left untouched.
   `/root/.openbao-token`, and the published SSH CA public key).
   `ansible-lint openbao.yaml` and `ansible-playbook openbao.yaml
   --syntax-check` both pass.
+
+### Fleet SSH User CA and remaining host enrollment (2026-12-29)
+
+* **Inventory and playbook (`openbao.yaml`, `inventory/hosts.yml`)**:
+  * Added `authentik` (`10.8.10.61`, `core`) and `postgres` (`10.8.10.60`,
+    `core`) to `openbao_agent` with `openbao_agent_layout: container` — both
+    run `ghcr.io/braccae/postgresql:main` (AlmaLinux 10.3 bootc, built
+    2026-12-19, no updates available) which does not yet embed the in-image
+    `openbao-agent@host.service` units. Each received a scoped PKI role
+    (`host-authentik`, `host-postgres`), policy (`openbao-agent-pki-*`),
+    AppRole (`openbao-agent-*` with `openbao-agent-ssh-ca`,
+    `openbao-agent-token-self`, and `openbao-agent-pki-*`), rootless container
+    `openbao-agent.service` under `vault`, and `TrustedUserCAKeys`.
+  * Added `openbao_sshd_ca` group and play in `openbao.yaml` for sshd-only
+    hosts (`caddy-public`, `proxmox-backup`, `pong`, `dev-world`), using
+    `tasks/install-sshd-ca.yaml` without disabling existing static key auth.
+  * Updated `proxmox-backup` IP to `10.8.10.71` (`openbao_sshd_service:
+    ssh.service`), set `openbao_sshd_service: ssh.service` on `pong`, set
+    `ansible_user: core` on `ping`, and documented `truenas` (`10.8.10.148`,
+    `truenas_admin`) and `dev-world` (`10.8.10.236`, `developer`).
+* **`caddy-public` (`10.8.255.10`)**: booted on `ghcr.io/braccae/alma:latest`
+  from `2026-01-18` (AlmaLinux 10.1 bootc) with a `cachedUpdate` from
+  `2026-12-28T23:30:09Z` pending reboot and static hostname unset
+  (`localhost`). Lacks in-image `openbao-agent@host.service` until upgraded/rebooted;
+  enrolled `/etc/ssh/openbao_user_ca.pub` and
+  `/etc/ssh/sshd_config.d/60-openbao-user-ca.conf`.
+* **Proxmox Backup Server (`10.8.10.71`)**: attached `openbao-agent-ssh-ca`
+  to the existing `proxmox-backup-server` AppRole (preserving
+  `pbs-cert-reader`), installed `/etc/openbao-agent/templates/ssh-user-ca.ctmpl`
+  and template stanza rendering `/etc/ssh/openbao_user_ca.pub` (`0644`), and
+  staged `/etc/ssh/sshd_config.d/60-openbao-user-ca.conf`.
+* **TrueNAS SCALE 27.0.1 (`10.8.10.148`)**: stored the CA public key at
+  persistent `/mnt/apps/openbao/ssh-user-ca.pub` (`root:root 0644`) and
+  configured `TrustedUserCAKeys /mnt/apps/openbao/ssh-user-ca.pub` via
+  `midclt call ssh.update`, then reloaded `ssh`.
+* **Skipped**: `noodle` (`10.8.10.3`, being wiped to LVM2 bootc), `cold-war`
+  (`10.8.10.4`, unreachable), and `pantsquilting` (external OCI).
+* **Verification**: `sshd -t` passed on all Linux hosts, `PubkeyAuthentication
+  yes` confirmed, static `~/.ssh/homelab-key` fallback verified, and live
+  short-lived OpenBao SSH user certificates (`ssh-client-signer/sign/homelab-user`)
+  logged in successfully to all 7 newly enrolled hosts (`authentik`,
+  `postgres`, `caddy-public`, `proxmox-backup`, `truenas`, `pong`, `dev-world`).
 
 ### Rollback
 
