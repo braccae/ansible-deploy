@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+# Site profiles for homelab hosts whose sshd trusts the OpenBao SSH user CA
+# (TrustedUserCAKeys /etc/ssh/openbao_user_ca.pub via OpenBao ssh-client-signer).
+#
+# Only hosts with TrustedUserCAKeys enabled are listed here. Because
+# /etc/certssh/config.yaml enforces agent.offer_upstream_on_match: false,
+# matching a static-key-only host would suppress static/KeePassXC keys.
+#
+# Excluded by policy: Tailscale addresses, shared reverse proxy service
+# hostnames (e.g. *.mesh.homelabb.cc records pointing to 10.8.255.10), and
+# local-only libvirt bridge addresses (192.168.122.1).
+#
+# User-owned contexts in ~/.config/certssh/config.yaml can share these
+# profiles by referencing:
+#   profiles:
+#     source: file
+#     path: {{ certssh_profiles_path }}
+version: {{ certssh_profiles_version }}
+profiles:
+{% for profile in certssh_profiles_list %}
+  - name: {{ profile.name }}
+    principal: {{ profile.principal }}
+    hosts:
+{% for host in profile.hosts %}
+      - {{ host }}
+{% endfor %}
+{% if not loop.last %}
+
+{% endif %}
+{% endfor %}

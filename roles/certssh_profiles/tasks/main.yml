@@ -1,0 +1,16 @@
+---
+- name: Ensure certssh configuration directory exists
+  ansible.builtin.file:
+    path: "{{ certssh_profiles_path | dirname }}"
+    state: directory
+    owner: "{{ certssh_profiles_owner }}"
+    group: "{{ certssh_profiles_group }}"
+    mode: "{{ certssh_profiles_dir_mode }}"
+
+- name: Deploy certssh site profiles
+  ansible.builtin.template:
+    src: profiles.yaml.j2
+    dest: "{{ certssh_profiles_path }}"
+    owner: "{{ certssh_profiles_owner }}"
+    group: "{{ certssh_profiles_group }}"
+    mode: "{{ certssh_profiles_mode }}"

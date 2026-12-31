@@ -1,0 +1,15 @@
+---
+# Deploy certssh site profiles (/etc/certssh/profiles.yaml) to workstations.
+#
+# Targets the `workstations` inventory group by default; override with
+# `-e target_hosts=<pattern>` when targeting specific hosts or ad-hoc groups.
+#
+# Examples:
+#   ansible-playbook certssh.yaml
+#   ansible-playbook certssh.yaml -e target_hosts=dev-pc
+#   ansible-playbook certssh.yaml -e target_hosts=dev-world --check --diff
+- name: Manage certssh site profiles
+  hosts: "{{ target_hosts | default('workstations') }}"
+  become: true
+  roles:
+    - role: certssh_profiles
