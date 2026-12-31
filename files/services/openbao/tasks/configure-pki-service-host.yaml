@@ -63,6 +63,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - policy
@@ -73,6 +75,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_firewalld_host_policy_current
   changed_when: false
   check_mode: false
@@ -86,6 +89,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - policy
@@ -97,6 +102,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: >-
     openbao_firewalld_host_policy_current.rc != 0 or
     (openbao_firewalld_host_policy_current.stdout | trim) !=
@@ -111,6 +117,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -121,6 +129,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_firewalld_host_role_current
   changed_when: false
   check_mode: false
@@ -170,6 +179,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -202,6 +213,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: openbao_firewalld_host_role_needs_update | bool
   changed_when: true
   no_log: true
@@ -213,6 +225,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -223,6 +237,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_firewalld_host_approle_current
   changed_when: false
   check_mode: false
@@ -236,6 +251,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -251,6 +268,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: openbao_firewalld_host_approle_current.rc != 0
   changed_when: true
   no_log: true
@@ -271,6 +289,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -281,6 +301,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: (openbao_firewalld_host_approle_data.secret_id_num_uses | default(-1)) != 0
   changed_when: true
   no_log: true
@@ -292,6 +313,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -302,6 +325,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: (openbao_firewalld_host_approle_data.secret_id_ttl | default(-1)) != 0
   changed_when: true
   no_log: true
@@ -322,6 +346,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -332,6 +358,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: >-
     openbao_firewalld_host_policy not in openbao_firewalld_host_approle_policies_current or
     openbao_agent_token_self_policy | default('openbao-agent-token-self') not in openbao_firewalld_host_approle_policies_current
@@ -345,6 +372,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -355,6 +384,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_firewalld_host_role_id
   changed_when: false
   check_mode: false
@@ -383,6 +413,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -394,6 +426,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_firewalld_host_secret_id
   when: >-
     (openbao_firewalld_rest_rotate_secret_ids | default(false) | bool) or
