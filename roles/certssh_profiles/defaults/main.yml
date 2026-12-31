@@ -1,0 +1,130 @@
+---
+# Path to the certssh site profiles file and its ownership/permissions.
+certssh_profiles_path: /etc/certssh/profiles.yaml
+certssh_profiles_owner: root
+certssh_profiles_group: root
+certssh_profiles_dir_mode: "0755"
+certssh_profiles_mode: "0644"
+
+# certssh profiles.yaml schema version.
+certssh_profiles_version: 1
+
+# Homelab hosts whose sshd trusts the OpenBao SSH user CA
+# (TrustedUserCAKeys /etc/ssh/openbao_user_ca.pub via OpenBao ssh-client-signer).
+#
+# Only hosts with TrustedUserCAKeys enabled are listed here. Because
+# /etc/certssh/config.yaml enforces agent.offer_upstream_on_match: false,
+# matching a static-key-only host would suppress static/KeePassXC keys.
+#
+# Excluded by policy: Tailscale addresses, shared reverse proxy service
+# hostnames (e.g. *.mesh.homelabb.cc records pointing to 10.8.255.10), and
+# local-only libvirt bridge addresses (192.168.122.1).
+certssh_profiles_list:
+  - name: the-freezer
+    principal: core
+    hosts:
+      - the-freezer
+      - the-freezer.lab.lan
+      - the-freezer.lab.mesh.homelabb.cc
+      - 10.8.10.237
+      - 10.64.0.7
+
+  - name: likes-it-cold
+    principal: core
+    hosts:
+      - likes-it-cold
+      - likes-it-cold.lab.lan
+      - likes-it-cold.lab.mesh.homelabb.cc
+      - 10.8.10.239
+
+  - name: chuck
+    principal: core
+    hosts:
+      - chuck
+      - chuck.oci.mesh.homelabb.cc
+      - chuck.mesh.homelabb.cc
+      - 10.64.0.15
+      - 10.16.0.174
+
+  - name: larry
+    principal: core
+    hosts:
+      - larry
+      - larry.lab.lan
+      - larry.lab.mesh.homelabb.cc
+      - 10.8.10.38
+
+  - name: ping
+    principal: core
+    hosts:
+      - ping
+      - ping.lab.lan
+      - ping.lab.mesh.homelabb.cc
+      - ping.mesh.homelabb.cc
+      - 10.8.10.189
+      - 10.8.20.189
+      - 192.168.1.189
+      - 10.64.0.9
+
+  - name: code-sandbox
+    principal: core
+    hosts:
+      - code-sandbox
+      - code-sandbox.lab.lan
+      - code-sandbox.backend.mesh.homelabb.cc
+      - 10.8.10.29
+
+  - name: authentik
+    principal: core
+    hosts:
+      - authentik
+      - authentik.lab.lan
+      - 10.8.10.61
+
+  - name: postgres
+    principal: core
+    hosts:
+      - postgres
+      - postgres.lab.lan
+      - postgres.lab.mesh.homelabb.cc
+      - 10.8.10.60
+      - 10.64.0.4
+
+  - name: caddy-public
+    principal: core
+    hosts:
+      - caddy-public
+      - 10.8.255.10
+
+  - name: proxmox-backup-server
+    principal: root
+    hosts:
+      - proxmox-backup-server
+      - proxmox-backup
+      - proxmox-backup-server.lab.lan
+      - proxmox-backup-server.backend.mesh.homelabb.cc
+      - 10.8.10.71
+
+  - name: truenas
+    principal: truenas_admin
+    hosts:
+      - truenas
+      - truenas.lab.lan
+      - 10.8.10.148
+
+  - name: pong
+    principal: root
+    hosts:
+      - pong
+      - pong.lab.lan
+      - pong.local
+      - 10.8.10.5
+
+  - name: dev-world
+    principal: developer
+    hosts:
+      - dev-world
+      - dev-world.lab.lan
+      - dev-world.lab.mesh.homelabb.cc
+      - 10.8.10.236
+      - 10.64.0.2
