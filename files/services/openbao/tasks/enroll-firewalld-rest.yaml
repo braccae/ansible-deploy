@@ -1,0 +1,639 @@
+---
+# Enrolls alma-bootc's built-in "firewalld-rest" OpenBao service instance on a
+# bootc host (PR #101 contract):
+#   * verifies the host itself is enrolled (root anchor + host identity)
+#   * writes the firewalld-rest AppRole credentials only when missing/rotated
+#   * runs /usr/sbin/openbao-enroll-firewalld-rest with the pki-service mount and
+#     the host's own PKI role (firewalld-rest-<host>)
+#   * falls back to rendering the same agent.hcl/install.conf when an older
+#     image lacks the helper
+#   * converges the units and verifies cert SANs, key ownership/mode and unit
+#     enablement/active state
+- name: Set the firewalld-rest PKI role for this host
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_role: "{{ openbao_firewalld_pki_role_prefix }}{{ inventory_hostname }}"
+
+- name: Resolve the firewalld-rest AppRole enrollment for this host
+  ansible.builtin.set_fact:
+    openbao_firewalld_this_enrollment: >-
+      {{ (hostvars[openbao_pki_server_host]['openbao_firewalld_enrollment'] | default({}))[inventory_hostname] | default({}) }}
+  no_log: true
+
+- name: Check the host OpenBao enrollment files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_rest_root_anchor }}"
+    - "{{ openbao_firewalld_rest_identity_file }}"
+  register: openbao_firewalld_host_enrollment_files
+
+- name: Require the host to be enrolled before the firewalld-rest service instance
+  ansible.builtin.assert:
+    that:
+      - (openbao_firewalld_host_enrollment_files.results |
+         map(attribute='stat') | map(attribute='exists') |
+         select | list | length) == 2
+    fail_msg: >-
+      {{ inventory_hostname }} is missing the OpenBao host root trust anchor
+      ({{ openbao_firewalld_rest_root_anchor }}) or the host identity file
+      ({{ openbao_firewalld_rest_identity_file }}); enroll the host first
+      with the openbao-enroll-host flow.
+    quiet: true
+
+- name: Validate the installed OpenBao root trust anchor
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_rest_root_anchor }}"
+      - -noout
+  register: openbao_firewalld_root_anchor_check
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Require a valid OpenBao root trust anchor
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_root_anchor_check.rc == 0
+    fail_msg: "{{ openbao_firewalld_rest_root_anchor }} is not a valid PEM certificate."
+    quiet: true
+
+- name: Read the host identity JSON for firewalld-rest
+  ansible.builtin.slurp:
+    src: "{{ openbao_firewalld_rest_identity_file }}"
+  register: openbao_firewalld_identity_content
+
+- name: Parse the host identity JSON for firewalld-rest
+  ansible.builtin.set_fact:
+    openbao_firewalld_identity: >-
+      {{ openbao_firewalld_identity_content.content | b64decode | from_json }}
+
+- name: Derive the expected DNS names for the firewalld-rest certificate
+  ansible.builtin.set_fact:
+    openbao_firewalld_expected_dns_names: >-
+      {{ (openbao_firewalld_identity.dns_names | default([]) | map('string') | list)
+         if (openbao_firewalld_identity.dns_names | default([]) | length > 0)
+         else ([openbao_firewalld_identity.fqdn | default(''),
+                openbao_firewalld_identity.short_name | default('')] |
+               reject('equalto', '') | list) }}
+
+- name: Require at least one expected DNS name from the host identity
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_expected_dns_names | length > 0
+    fail_msg: "{{ openbao_firewalld_rest_identity_file }} has no usable DNS names."
+    quiet: true
+
+- name: Check the alma-bootc firewalld-rest image files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_rest_helper }}"
+    - /usr/lib/systemd/system/firewalld-dbus-rest.service
+  register: openbao_firewalld_image_files
+
+- name: Remember whether the image ships the enrollment helper and firewalld-rest unit
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_helper_exists: >-
+      {{ (openbao_firewalld_image_files.results |
+          selectattr('item', 'equalto', openbao_firewalld_rest_helper) |
+          map(attribute='stat.exists') | first) }}
+    openbao_firewalld_rest_unit_exists: >-
+      {{ (openbao_firewalld_image_files.results |
+          selectattr('item', 'equalto', '/usr/lib/systemd/system/firewalld-dbus-rest.service') |
+          map(attribute='stat.exists') | first) }}
+
+- name: Require the alma-bootc firewalld-rest image contract
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_rest_helper_exists | bool or
+        (openbao_firewalld_rest_allow_fallback | bool and openbao_firewalld_rest_unit_exists | bool)
+    fail_msg: >-
+      {{ inventory_hostname }} does not have the alma-bootc firewalld-rest
+      image files yet (helper {{ openbao_firewalld_rest_helper }} and/or
+      firewalld-dbus-rest.service); update to an alma-bootc image that includes
+      PR #101 before enrolling the service instance.
+    quiet: true
+
+- name: Check the final firewalld-rest AppRole credential files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_rest_role_id_file }}"
+    - "{{ openbao_firewalld_rest_secret_id_file }}"
+  register: openbao_firewalld_final_credentials
+
+- name: Remember whether final AppRole credential files exist
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_existing_credentials: >-
+      {{ (openbao_firewalld_final_credentials.results |
+          map(attribute='stat') | map(attribute='exists') |
+          select | list | length) == 2 }}
+    openbao_firewalld_rest_new_credentials: >-
+      {{ (openbao_firewalld_this_enrollment.role_id | default('') | length > 0) and
+         (openbao_firewalld_this_enrollment.secret_id | default('') | length > 0) }}
+  no_log: true
+
+- name: Require AppRole credentials from server enrollment or existing host files
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_rest_new_credentials | bool or
+        openbao_firewalld_rest_existing_credentials | bool
+    fail_msg: >-
+      No firewalld-rest AppRole credentials are available for
+      {{ inventory_hostname }}. Run the server PKI play first so it mints the
+      AppRole secret ID, or keep the existing files at
+      {{ openbao_firewalld_rest_role_id_file }} and
+      {{ openbao_firewalld_rest_secret_id_file }}.
+    quiet: true
+
+- name: Check the firewalld-rest agent configuration files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_rest_config_dir }}/agent.hcl"
+    - "{{ openbao_firewalld_rest_config_dir }}/install.conf"
+  register: openbao_firewalld_config_files
+
+- name: Check the firewalld-rest bootstrap CA file
+  ansible.builtin.stat:
+    path: "{{ openbao_firewalld_rest_config_dir }}/bootstrap-ca.pem"
+  register: openbao_firewalld_bootstrap_ca_file
+
+- name: Remember whether the firewalld-rest agent configuration is missing
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_config_missing: >-
+      {{ (openbao_firewalld_config_files.results |
+          map(attribute='stat') | map(attribute='exists') |
+          select | list | length) != 2 or
+         ((openbao_firewalld_rest_bootstrap_ca_src | length > 0) and
+          not (openbao_firewalld_bootstrap_ca_file.stat.exists | bool)) }}
+
+- name: Compute the desired firewalld-rest enrollment digest
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_desired_digest: >-
+      {{ {
+        'version': openbao_firewalld_rest_enroll_version,
+        'address': openbao_firewalld_rest_address,
+        'server_name': openbao_firewalld_rest_server_name,
+        'pki_mount': openbao_pki_service_mount,
+        'pki_role': openbao_firewalld_host_role,
+        'bootstrap_ca_sha256': (lookup('ansible.builtin.file',
+          playbook_dir ~ '/' ~ openbao_firewalld_rest_bootstrap_ca_src) |
+          hash('sha256')) if (openbao_firewalld_rest_bootstrap_ca_src | length > 0) else '',
+        'identity': openbao_firewalld_identity
+      } | to_json | hash('sha256') }}
+
+- name: Read the current firewalld-rest enrollment digest
+  ansible.builtin.slurp:
+    src: "{{ openbao_firewalld_rest_config_dir }}/.ansible-enrollment"
+  register: openbao_firewalld_rest_digest_file
+  failed_when: false
+
+- name: Decide whether the firewalld-rest service instance must be enrolled
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_current_digest: >-
+      {{ (openbao_firewalld_rest_digest_file.content | b64decode | trim)
+         if (openbao_firewalld_rest_digest_file.content is defined) else '' }}
+    openbao_firewalld_rest_role_id_source: >-
+      {{ (openbao_firewalld_rest_temp_dir ~ '/role-id')
+         if (openbao_firewalld_rest_new_credentials | bool)
+         else openbao_firewalld_rest_role_id_file }}
+    openbao_firewalld_rest_secret_id_source: >-
+      {{ (openbao_firewalld_rest_temp_dir ~ '/secret-id')
+         if (openbao_firewalld_rest_new_credentials | bool)
+         else openbao_firewalld_rest_secret_id_file }}
+
+- name: Decide whether the firewalld-rest service instance needs enrollment
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_needs_enroll: >-
+      {{ (openbao_firewalld_rest_new_credentials | bool) or
+         (openbao_firewalld_rest_config_missing | bool) or
+         ((openbao_firewalld_rest_current_digest | trim) !=
+          (openbao_firewalld_rest_desired_digest | trim)) or
+         (openbao_firewalld_rest_force_reenroll | bool) }}
+
+# --- Helper path (alma-bootc image owns users/config/config rendering) ----
+- name: Ensure the temporary firewalld-rest enrollment directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_temp_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+  no_log: true
+
+- name: Write the temporary firewalld-rest AppRole role ID
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_this_enrollment.role_id | trim }}\n"
+    dest: "{{ openbao_firewalld_rest_temp_dir }}/role-id"
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_new_credentials | bool
+  no_log: true
+
+- name: Write the temporary firewalld-rest AppRole secret ID
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_this_enrollment.secret_id | trim }}\n"
+    dest: "{{ openbao_firewalld_rest_temp_dir }}/secret-id"
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_new_credentials | bool
+  no_log: true
+
+- name: Stage the firewalld-rest bootstrap CA for the enrollment helper
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/{{ openbao_firewalld_rest_bootstrap_ca_src }}"
+    dest: "{{ openbao_firewalld_rest_bootstrap_ca_remote }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_bootstrap_ca_src | length > 0
+
+- name: Enroll the firewalld-rest service instance with the image helper
+  ansible.builtin.command:
+    argv: >-
+      {{ [openbao_firewalld_rest_helper,
+          '--address', openbao_firewalld_rest_address,
+          '--role-id-file', openbao_firewalld_rest_role_id_source,
+          '--secret-id-file', openbao_firewalld_rest_secret_id_source,
+          '--pki-mount', openbao_pki_service_mount,
+          '--pki-role', openbao_firewalld_host_role]
+         + (['--bootstrap-ca', openbao_firewalld_rest_bootstrap_ca_remote]
+            if (openbao_firewalld_rest_bootstrap_ca_src | length > 0) else [])
+         + (['--server-name', openbao_firewalld_rest_server_name]
+            if (openbao_firewalld_rest_server_name | length > 0) else []) }}
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+  changed_when: true
+  register: openbao_firewalld_rest_helper_run
+
+- name: Remove the temporary firewalld-rest enrollment files
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_temp_dir }}"
+    state: absent
+  when:
+    - openbao_firewalld_rest_helper_exists | bool
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_helper_run is defined
+    - not ansible_check_mode
+  no_log: true
+
+# --- Fallback path when an older image lacks the helper -------------------
+- name: Look up the firewalld-rest fallback users and groups
+  ansible.builtin.command:
+    argv:
+      - getent
+      - "{{ item.database }}"
+      - "{{ item.name }}"
+  loop:
+    - {database: group, name: "{{ openbao_firewalld_rest_agent_user }}"}
+    - {database: passwd, name: "{{ openbao_firewalld_rest_agent_user }}", home: "{{ openbao_firewalld_rest_state_dir }}"}
+    - {database: group, name: "{{ openbao_firewalld_rest_service_user }}", gid: 2150}
+    - {database: passwd, name: "{{ openbao_firewalld_rest_service_user }}", home: /var/lib/fwrest, uid: 2150}
+  register: openbao_firewalld_fallback_lookups
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Create the missing firewalld-rest fallback groups
+  ansible.builtin.group:
+    name: "{{ item.item.name }}"
+    system: true
+    gid: "{{ item.item.gid | default(omit) }}"
+  loop: >-
+    {{ openbao_firewalld_fallback_lookups.results | default([]) |
+       selectattr('item.database', 'equalto', 'group') |
+       selectattr('rc', 'ne', 0) | list }}
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Create the missing firewalld-rest fallback users
+  ansible.builtin.user:
+    name: "{{ item.item.name }}"
+    group: "{{ item.item.name }}"
+    system: true
+    create_home: false
+    shell: /sbin/nologin
+    home: "{{ item.item.home }}"
+    uid: "{{ item.item.uid | default(omit) }}"
+  loop: >-
+    {{ openbao_firewalld_fallback_lookups.results | default([]) |
+       selectattr('item.database', 'equalto', 'passwd') |
+       selectattr('rc', 'ne', 0) | list }}
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Ensure the firewalld-rest fallback directories exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ openbao_firewalld_rest_state_dir }}"
+      owner: root
+      group: "{{ openbao_firewalld_rest_agent_user }}"
+      mode: "0750"
+    - path: "{{ openbao_firewalld_rest_staging_dir }}"
+      owner: "{{ openbao_firewalld_rest_agent_user }}"
+      group: "{{ openbao_firewalld_rest_agent_user }}"
+      mode: "0700"
+    - path: "{{ openbao_firewalld_rest_config_dir }}"
+      owner: root
+      group: root
+      mode: "0755"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Write the firewalld-rest AppRole role ID (fallback)
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_this_enrollment.role_id | trim }}\n"
+    dest: "{{ openbao_firewalld_rest_role_id_file }}"
+    owner: root
+    group: "{{ openbao_firewalld_rest_agent_user }}"
+    mode: "0640"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_new_credentials | bool
+  no_log: true
+
+- name: Write the firewalld-rest AppRole secret ID (fallback)
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_this_enrollment.secret_id | trim }}\n"
+    dest: "{{ openbao_firewalld_rest_secret_id_file }}"
+    owner: root
+    group: "{{ openbao_firewalld_rest_agent_user }}"
+    mode: "0640"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_new_credentials | bool
+  no_log: true
+
+- name: Render the firewalld-rest agent configuration (fallback)
+  ansible.builtin.template:
+    src: files/services/openbao/config/templates/firewalld-rest-agent.hcl.j2
+    dest: "{{ openbao_firewalld_rest_config_dir }}/agent.hcl"
+    owner: root
+    group: "{{ openbao_firewalld_rest_agent_user }}"
+    mode: "0640"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Render the firewalld-rest install specification (fallback)
+  ansible.builtin.template:
+    src: files/services/openbao/config/templates/firewalld-rest-install.conf.j2
+    dest: "{{ openbao_firewalld_rest_config_dir }}/install.conf"
+    owner: root
+    group: root
+    mode: "0640"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+
+- name: Install the firewalld-rest bootstrap CA (fallback)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/{{ openbao_firewalld_rest_bootstrap_ca_src }}"
+    dest: "{{ openbao_firewalld_rest_config_dir }}/bootstrap-ca.pem"
+    owner: root
+    group: "{{ openbao_firewalld_rest_agent_user }}"
+    mode: "0640"
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_bootstrap_ca_src | length > 0
+
+- name: Remove a stale firewalld-rest bootstrap CA (fallback)
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_config_dir }}/bootstrap-ca.pem"
+    state: absent
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+    - openbao_firewalld_rest_bootstrap_ca_src | length == 0
+
+- name: Record the firewalld-rest enrollment digest
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_rest_desired_digest }}\n"
+    dest: "{{ openbao_firewalld_rest_config_dir }}/.ansible-enrollment"
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_firewalld_rest_needs_enroll | bool
+
+# --- Converge and verify ------------------------------------------------
+- name: Reload systemd after fallback firewalld-rest files changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - not (openbao_firewalld_rest_helper_exists | bool)
+    - openbao_firewalld_rest_needs_enroll | bool
+    - not ansible_check_mode
+
+- name: Ensure the firewalld-rest OpenBao agent is enabled and running
+  ansible.builtin.systemd_service:
+    name: "openbao-agent@{{ openbao_firewalld_rest_instance }}.service"
+    enabled: true
+    state: >-
+      {{ 'restarted'
+         if ((not (openbao_firewalld_rest_helper_exists | bool)) and
+             (openbao_firewalld_rest_needs_enroll | bool))
+         else 'started' }}
+  when: not ansible_check_mode
+
+- name: Ensure the firewalld-rest certificate installer watcher is enabled and active
+  ansible.builtin.systemd_service:
+    name: "openbao-cert-install@{{ openbao_firewalld_rest_instance }}.path"
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Check whether the firewalld-rest certificate is already installed
+  ansible.builtin.stat:
+    path: "{{ openbao_firewalld_rest_cert_path }}"
+  register: openbao_firewalld_rest_cert_before
+  when: not ansible_check_mode
+
+- name: Wait for the firewalld-rest agent to stage its first certificate
+  ansible.builtin.wait_for:
+    path: "{{ openbao_firewalld_rest_staging_dir }}/bundle.pem"
+    timeout: 180
+  when:
+    - not ansible_check_mode
+    - not (openbao_firewalld_rest_cert_before.stat.exists | default(false) | bool)
+
+- name: Install the first firewalld-rest certificate
+  ansible.builtin.systemd_service:
+    name: "openbao-cert-install@{{ openbao_firewalld_rest_instance }}.service"
+    enabled: true
+    state: started
+  when:
+    - not ansible_check_mode
+    - not (openbao_firewalld_rest_cert_before.stat.exists | default(false) | bool)
+
+- name: Ensure the firewalld-dbus-rest daemon is enabled and running
+  ansible.builtin.systemd_service:
+    name: firewalld-dbus-rest.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Stat the installed firewalld-rest certificate and key
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_rest_cert_path }}"
+    - "{{ openbao_firewalld_rest_key_path }}"
+  register: openbao_firewalld_installed_files
+  when: not ansible_check_mode
+
+- name: Verify the installed firewalld-rest certificate and key ownership and modes
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_installed_files.results[0].stat.exists
+      - openbao_firewalld_installed_files.results[0].stat.pw_name == 'root'
+      - openbao_firewalld_installed_files.results[0].stat.gr_name == openbao_firewalld_rest_service_user
+      - openbao_firewalld_installed_files.results[0].stat.mode == '0644'
+      - openbao_firewalld_installed_files.results[1].stat.exists
+      - openbao_firewalld_installed_files.results[1].stat.pw_name == 'root'
+      - openbao_firewalld_installed_files.results[1].stat.gr_name == openbao_firewalld_rest_service_user
+      - openbao_firewalld_installed_files.results[1].stat.mode == '0640'
+    fail_msg: >-
+      Expected {{ openbao_firewalld_rest_cert_path }} root:{{ openbao_firewalld_rest_service_user }} 0644
+      and {{ openbao_firewalld_rest_key_path }} root:{{ openbao_firewalld_rest_service_user }} 0640.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Verify the installed firewalld-rest certificate chain
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - verify
+      - -CAfile
+      - "{{ openbao_firewalld_rest_root_anchor }}"
+      - -untrusted
+      - "{{ openbao_firewalld_rest_staging_dir }}/ca-chain.pem"
+      - "{{ openbao_firewalld_rest_cert_path }}"
+  register: openbao_firewalld_rest_chain_check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read the installed firewalld-rest certificate subject and SANs
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_rest_cert_path }}"
+      - -noout
+      - -subject
+      - -ext
+      - subjectAltName
+      - -nameopt
+      - RFC2253
+  register: openbao_firewalld_rest_cert_info
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the installed firewalld-rest certificate identity and SANs
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_rest_chain_check.rc == 0
+      - ('CN=' ~ openbao_firewalld_identity.fqdn) in openbao_firewalld_rest_cert_info.stdout
+      - >-
+        ('dns:' ~ (item | lower)) in
+        (openbao_firewalld_rest_cert_info.stdout | lower)
+    fail_msg: >-
+      The firewalld-rest certificate on {{ inventory_hostname }} does not verify
+      against {{ openbao_firewalld_rest_root_anchor }} or lacks expected SAN {{ item }}.
+    quiet: true
+  loop: "{{ openbao_firewalld_expected_dns_names }}"
+  when: not ansible_check_mode
+
+- name: Read the installed firewalld-rest certificate public key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_rest_cert_path }}"
+      - -noout
+      - -pubkey
+  register: openbao_firewalld_rest_cert_pub
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read the installed firewalld-rest private key public key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - pkey
+      - -in
+      - "{{ openbao_firewalld_rest_key_path }}"
+      - -pubout
+  register: openbao_firewalld_rest_key_pub
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the installed firewalld-rest certificate and key match
+  ansible.builtin.assert:
+    that:
+      - (openbao_firewalld_rest_cert_pub.stdout | trim) == (openbao_firewalld_rest_key_pub.stdout | trim)
+    fail_msg: "The installed firewalld-rest certificate and key do not match."
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Check the firewalld-rest unit states
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - "{{ item.query }}"
+      - "{{ item.unit }}"
+  loop:
+    - {query: is-active, unit: "openbao-agent@{{ openbao_firewalld_rest_instance }}.service"}
+    - {query: is-enabled, unit: "openbao-agent@{{ openbao_firewalld_rest_instance }}.service"}
+    - {query: is-active, unit: "openbao-cert-install@{{ openbao_firewalld_rest_instance }}.path"}
+    - {query: is-enabled, unit: "openbao-cert-install@{{ openbao_firewalld_rest_instance }}.path"}
+    - {query: is-active, unit: firewalld-dbus-rest.service}
+    - {query: is-enabled, unit: firewalld-dbus-rest.service}
+  register: openbao_firewalld_unit_states
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the firewalld-rest units are active and enabled
+  ansible.builtin.assert:
+    that:
+      - (item.stdout | trim) in ['active', 'enabled']
+    fail_msg: >-
+      {{ item.item.unit }} expected {{ item.item.query }} but got {{ item.stdout | trim }}.
+    quiet: true
+  loop: "{{ openbao_firewalld_unit_states.results }}"
+  when: not ansible_check_mode

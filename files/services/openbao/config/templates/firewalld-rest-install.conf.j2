@@ -1,0 +1,18 @@
+# Privileged install specification for the built-in firewalld-rest instance.
+# Rendered by openbao-enroll-firewalld-rest into
+# /etc/openbao-agent/firewalld-rest/install.conf.
+#
+# The daemon runs as fwrest and reads the key as root:fwrest 0640. Certificate
+# renewal reloads/starts firewalld-dbus-rest.service (SIGHUP reloads cert, key,
+# and client CA without dropping listener state).
+cert_dest=/etc/pki/tls/certs/firewalld-rest.crt
+key_dest=/etc/pki/tls/private/firewalld-rest.key
+owner=root
+group=fwrest
+cert_mode=0644
+key_mode=0640
+selinux_cert_type=
+selinux_key_type=
+expected_dns={{ openbao_firewalld_expected_dns_names | join(',') }}
+expected_ips=
+reload_command=systemctl reload-or-restart firewalld-dbus-rest.service

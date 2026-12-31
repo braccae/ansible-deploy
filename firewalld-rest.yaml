@@ -1,0 +1,47 @@
+---
+# OpenBao PKI + enrollment for the firewalld-dbus-rest mTLS API on the
+# alma-bootc hosts.
+#
+# Contract: braccae/firewalld-rest README and braccae/alma-bootc PR #101
+# (feature/firewalld-rest, commit 0e452ed). The alma-bootc image owns the
+# built-in per-service OpenBao instance "firewalld-rest", its service account
+# openbao-agent-firewalld-rest, the fwrest daemon user, the enrollment helper
+# /usr/sbin/openbao-enroll-firewalld-rest and the systemd units.
+#
+# Run:
+#   export ANSIBLE_VAULT_PASSWORD_FILE=...
+#   ansible-playbook firewalld-rest.yaml -e openbao_token=...
+#   # or: ansible-playbook firewalld-rest.yaml -e @/path/to/vaulted-vars.yml
+#
+# Non-secret defaults are in
+# files/services/openbao/config/firewalld-rest-defaults.yml. The private key
+# for the network-tools-mcp client is written root-only on the automation host
+# and is never committed, printed or logged.
+- name: OpenBao service PKI and firewalld-rest identities
+  hosts: the-freezer
+  become: true
+  vars_files:
+    - files/services/openbao/config/firewalld-rest-defaults.yml
+  tasks:
+    - name: Configure the OpenBao service PKI mount
+      when: openbao_pki_service_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki-service.yaml
+
+    - name: Configure per-host firewalld-rest PKI roles, policies and AppRoles
+      when: openbao_pki_service_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki-service-roles.yaml
+
+    - name: Configure the network-tools-mcp client certificate role and issue its certificate
+      when: openbao_firewalld_client_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki-service-client.yaml
+
+- name: OpenBao firewalld-rest service instance (bootc hosts)
+  hosts: bootc
+  become: true
+  gather_facts: false
+  vars_files:
+    - files/services/openbao/config/firewalld-rest-defaults.yml
+  tasks:
+    - name: Enroll the built-in firewalld-rest OpenBao service instance
+      when: openbao_firewalld_rest_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/enroll-firewalld-rest.yaml

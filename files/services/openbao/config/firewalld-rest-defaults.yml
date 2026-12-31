@@ -1,0 +1,93 @@
+---
+# Shared non-secret defaults for firewalld-rest.yaml: the pki-service
+# intermediate, per-host firewalld-rest server certificate roles/AppRoles,
+# the network-tools-mcp client certificate role, and the per-host enrollment
+# of alma-bootc's built-in "firewalld-rest" OpenBao service instance.
+#
+# Never put openbao_token, AppRole secret IDs, or issued private keys here.
+# The play takes openbao_token from vaulted vars or -e and keeps the OpenBao
+# client private key only in the root-only output directory on the automation
+# host.
+
+# --- OpenBao server (PKI play) -------------------------------------------
+openbao_server_root: /var/appdata/openbao
+openbao_user: vault
+openbao_pki_root_dir: /root/openbao-seal-backup/pki
+openbao_pki_root_days: 3650
+openbao_pki_service_intermediate_days: 1095
+openbao_api_base_url: https://openbao.mesh.homelabb.cc/v1
+openbao_pki_server_host: the-freezer
+
+# --- pki-service intermediate --------------------------------------------
+# OpenBao holds the pki-service intermediate key; only its CSR leaves the
+# server, and the offline root CA on the automation host signs it.
+openbao_pki_service_configure: true
+openbao_pki_service_mount: pki-service
+openbao_pki_service_max_lease_ttl: 26280h
+openbao_pki_service_max_lease_ttl_seconds: 94608000
+openbao_pki_service_intermediate_common_name: homelab-openbao-service-intermediate-ca
+openbao_pki_service_intermediate_ttl: 26280h
+openbao_pki_service_root_ca_server_path: "{{ openbao_server_root }}/config/pki-root-ca.pem"
+openbao_pki_service_csr_server_path: "{{ openbao_server_root }}/config/pki-service-intermediate.csr"
+openbao_pki_service_cert_server_path: "{{ openbao_server_root }}/config/pki-service-intermediate.crt"
+openbao_pki_service_url_issuing_certificate: "{{ openbao_api_base_url }}/{{ openbao_pki_service_mount }}/ca"
+openbao_pki_service_url_crl_distribution_points: "{{ openbao_api_base_url }}/{{ openbao_pki_service_mount }}/crl"
+openbao_pki_service_crl_expiry: 72h
+openbao_pki_service_crl_expiry_seconds: 259200
+
+# --- Per-host firewalld-rest server certificate roles ---------------------
+# Targets the alma-bootc host group; each host gets its own pki-service role
+# (firewalld-rest-<host>) so one host's agent cannot mint another host's name.
+openbao_firewalld_rest_host_group: bootc
+openbao_firewalld_rest_hosts: "{{ groups[openbao_firewalld_rest_host_group] }}"
+openbao_firewalld_pki_role_prefix: "firewalld-rest-"
+openbao_firewalld_policy_prefix: "openbao-agent-firewalld-rest-pki-"
+openbao_firewalld_approle_prefix: "openbao-agent-firewalld-rest-"
+openbao_firewalld_leaf_ttl: 168h
+openbao_firewalld_leaf_ttl_seconds: 604800
+openbao_firewalld_leaf_max_ttl: 720h
+openbao_firewalld_leaf_max_ttl_seconds: 2592000
+openbao_agent_token_self_policy: openbao-agent-token-self
+
+# --- network-tools-mcp client certificate --------------------------------
+# Separate pki-service role: client EKU only and the exact identity
+# network-tools-mcp.mesh.homelabb.cc. The issued cert/CA/key are written
+# root-only on the automation host and never committed.
+openbao_firewalld_client_configure: true
+openbao_firewalld_client_identity: network-tools-mcp.mesh.homelabb.cc
+openbao_firewalld_client_role: firewalld-rest-client
+openbao_firewalld_client_ttl: 168h
+openbao_firewalld_client_ttl_seconds: 604800
+openbao_firewalld_client_max_ttl: 720h
+openbao_firewalld_client_max_ttl_seconds: 2592000
+openbao_firewalld_client_renew_before_seconds: 86400
+openbao_firewalld_client_rotate: false
+openbao_firewalld_client_output_dir: /root/openbao-seal-backup/firewalld-rest-client
+openbao_firewalld_client_ca_file: fwrest-ca.crt
+openbao_firewalld_client_cert_file: fwrest-client.crt
+openbao_firewalld_client_key_file: fwrest-client.key
+
+# --- Host-side built-in "firewalld-rest" instance (alma-bootc PR #101) ---
+openbao_firewalld_rest_enabled: true
+openbao_firewalld_rest_instance: firewalld-rest
+openbao_firewalld_rest_agent_user: openbao-agent-firewalld-rest
+openbao_firewalld_rest_service_user: fwrest
+openbao_firewalld_rest_config_dir: "/etc/openbao-agent/{{ openbao_firewalld_rest_instance }}"
+openbao_firewalld_rest_state_dir: "/var/lib/openbao/{{ openbao_firewalld_rest_instance }}"
+openbao_firewalld_rest_staging_dir: "{{ openbao_firewalld_rest_state_dir }}/staging"
+openbao_firewalld_rest_role_id_file: "{{ openbao_firewalld_rest_state_dir }}/role-id"
+openbao_firewalld_rest_secret_id_file: "{{ openbao_firewalld_rest_state_dir }}/secret-id"
+openbao_firewalld_rest_helper: /usr/sbin/openbao-enroll-firewalld-rest
+openbao_firewalld_rest_identity_file: /run/openbao-agent/host/identity.json
+openbao_firewalld_rest_root_anchor: /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
+openbao_firewalld_rest_cert_path: /etc/pki/tls/certs/firewalld-rest.crt
+openbao_firewalld_rest_key_path: /etc/pki/tls/private/firewalld-rest.key
+openbao_firewalld_rest_address: "https://10.8.10.237:8200"
+openbao_firewalld_rest_bootstrap_ca_src: files/services/openbao/config/ca.crt
+openbao_firewalld_rest_bootstrap_ca_remote: /run/openbao-firewalld-rest-enroll/bootstrap-ca.pem
+openbao_firewalld_rest_temp_dir: /run/openbao-firewalld-rest-enroll
+openbao_firewalld_rest_server_name: ""
+openbao_firewalld_rest_rotate_secret_ids: false
+openbao_firewalld_rest_force_reenroll: false
+openbao_firewalld_rest_enroll_version: 1
+openbao_firewalld_rest_allow_fallback: true

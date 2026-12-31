@@ -1,0 +1,36 @@
+---
+# Configures each firewalld-rest host's pki-service identity:
+#   * role firewalld-rest-<host> limited to that host's identity DNS names and
+#     IP SAN CIDRs, server EKU only (client_flag=false)
+#   * policy openbao-agent-firewalld-rest-pki-<host> (update only that role)
+#   * AppRole openbao-agent-firewalld-rest-<host> with the token self-service
+#     policy and the PKI policy
+#   * mints a secret ID only when the host has no credentials yet or
+#     openbao_firewalld_rest_rotate_secret_ids is true
+- name: Read each firewalld-rest host's identity JSON
+  ansible.builtin.slurp:
+    src: "{{ openbao_firewalld_rest_identity_file }}"
+  delegate_to: "{{ item }}"
+  become: false
+  loop: "{{ openbao_firewalld_rest_hosts }}"
+  register: openbao_firewalld_identity_probe
+
+- name: Ensure the OpenBao policy directory exists for the firewalld-rest service PKI
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Initialise the firewalld-rest enrollment map
+  ansible.builtin.set_fact:
+    openbao_firewalld_enrollment: {}
+  no_log: true
+
+- name: Configure each firewalld-rest host's PKI role, policy and AppRole
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-pki-service-host.yaml
+  loop: "{{ openbao_firewalld_rest_hosts }}"
+  loop_control:
+    loop_var: openbao_firewalld_host
+    label: "{{ openbao_firewalld_host }}"

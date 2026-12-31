@@ -1,0 +1,413 @@
+---
+# Configures one host's firewalld-rest pki-service role, policy, AppRole and
+# enrollment secret. The PKI role is restricted to this host's identity DNS
+# names and IPs so one host's agent cannot mint another host's server name.
+- name: Parse the host identity for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_identity: >-
+      {{ (openbao_firewalld_identity_probe.results |
+          selectattr('item', 'equalto', openbao_firewalld_host) |
+          list | first).content | b64decode | from_json }}
+
+- name: Build the firewalld-rest PKI identity for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_dns_names: >-
+      {{ (openbao_firewalld_identity.dns_names | default([]) | map('string') | list)
+         if (openbao_firewalld_identity.dns_names | default([]) | length > 0)
+         else ([openbao_firewalld_identity.fqdn | default(''),
+                openbao_firewalld_identity.short_name | default('')] |
+               reject('equalto', '') | list) }}
+    openbao_firewalld_host_allowed_domains: >-
+      {{ ((openbao_firewalld_identity.dns_names | default([]) | map('string') | list) +
+          [openbao_firewalld_identity.fqdn | default(''),
+           openbao_firewalld_identity.short_name | default('')]) |
+         reject('equalto', '') | unique | list }}
+    openbao_firewalld_host_ip_cidrs: >-
+      {%- set cidrs = [] -%}
+      {%- for ip in openbao_firewalld_identity.ips | default([]) -%}
+      {%- set _ = cidrs.append(ip | string ~ ('/128' if ':' in (ip | string) else '/32')) -%}
+      {%- endfor -%}
+      {{ cidrs }}
+
+- name: Require at least one DNS name for {{ openbao_firewalld_host }}
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_host_dns_names | length > 0
+    fail_msg: "Could not read DNS names from {{ openbao_firewalld_host }} identity JSON."
+    quiet: true
+
+- name: Set the firewalld-rest PKI role, policy and AppRole names for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_role: "{{ openbao_firewalld_pki_role_prefix }}{{ openbao_firewalld_host }}"
+    openbao_firewalld_host_policy: "{{ openbao_firewalld_policy_prefix }}{{ openbao_firewalld_host }}"
+    openbao_firewalld_host_approle: "{{ openbao_firewalld_approle_prefix }}{{ openbao_firewalld_host }}"
+
+- name: Render the policy for {{ openbao_firewalld_host }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/firewalld-rest-pki.hcl.j2
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_firewalld_host_policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+  register: openbao_firewalld_host_policy_file
+
+- name: Read the rendered policy for {{ openbao_firewalld_host }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_firewalld_host_policy }}.hcl"
+  register: openbao_firewalld_host_policy_content
+
+- name: Read the current policy for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_firewalld_host_policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_host_policy_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Write the policy for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_firewalld_host_policy }}"
+      - "/openbao/config/policies/{{ openbao_firewalld_host_policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_firewalld_host_policy_current.rc != 0 or
+    (openbao_firewalld_host_policy_current.stdout | trim) !=
+    (openbao_firewalld_host_policy_content.content | b64decode | trim)
+  changed_when: true
+  no_log: true
+
+- name: Read the current firewalld-rest PKI role for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_service_mount }}/roles/{{ openbao_firewalld_host_role }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_host_role_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current firewalld-rest PKI role for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_role_data: >-
+      {{ (openbao_firewalld_host_role_current.stdout | from_json).data
+         if openbao_firewalld_host_role_current.rc == 0 else {} }}
+
+- name: Decide whether the firewalld-rest PKI role needs updating for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_role_needs_update: >-
+      {{ openbao_firewalld_host_role_current.rc != 0 or
+         ((openbao_firewalld_host_role_data.allowed_domains | default([]) | sort) !=
+          (openbao_firewalld_host_allowed_domains | sort)) or
+         ((openbao_firewalld_host_role_data.allowed_ip_sans_cidr | default([]) | map('string') | sort) !=
+          (openbao_firewalld_host_ip_cidrs | sort)) or
+         not (openbao_firewalld_host_role_data.allow_bare_domains | default(false) | bool) or
+         (openbao_firewalld_host_role_data.allow_subdomains | default(true) | bool) or
+         (openbao_firewalld_host_role_data.allow_glob_domains | default(true) | bool) or
+         (openbao_firewalld_host_role_data.allow_any_name | default(true) | bool) or
+         (openbao_firewalld_host_role_data.allow_wildcard_certificates | default(true) | bool) or
+         not (openbao_firewalld_host_role_data.allow_ip_sans | default(false) | bool) or
+         (openbao_firewalld_host_role_data.allow_localhost | default(true) | bool) or
+         (openbao_firewalld_host_role_data.enforce_hostnames | default(true) | bool) or
+         not (openbao_firewalld_host_role_data.server_flag | default(false) | bool) or
+         (openbao_firewalld_host_role_data.client_flag | default(true) | bool) or
+         (openbao_firewalld_host_role_data.code_signing_flag | default(true) | bool) or
+         (openbao_firewalld_host_role_data.email_protection_flag | default(true) | bool) or
+         not (openbao_firewalld_host_role_data.no_store | default(false) | bool) or
+         (openbao_firewalld_host_role_data.generate_lease | default(true) | bool) or
+         (openbao_firewalld_host_role_data.key_type | default('')) != 'ec' or
+         (openbao_firewalld_host_role_data.key_bits | default(0)) != 256 or
+         (openbao_firewalld_host_role_data.key_usage | default([]) | sort) != ['DigitalSignature'] or
+         (openbao_firewalld_host_role_data.ext_key_usage | default([]) | sort) != ['ServerAuth'] or
+         not (openbao_firewalld_host_role_data.require_cn | default(false) | bool) or
+         (openbao_firewalld_host_role_data.ttl | default(0)) != openbao_firewalld_leaf_ttl_seconds or
+         (openbao_firewalld_host_role_data.max_ttl | default(0)) != openbao_firewalld_leaf_max_ttl_seconds }}
+
+- name: Write the firewalld-rest PKI role for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_service_mount }}/roles/{{ openbao_firewalld_host_role }}"
+      - "allowed_domains={{ openbao_firewalld_host_allowed_domains | join(',') }}"
+      - "allowed_ip_sans_cidr={{ openbao_firewalld_host_ip_cidrs | join(',') }}"
+      - allow_bare_domains=true
+      - allow_subdomains=false
+      - allow_glob_domains=false
+      - allow_any_name=false
+      - allow_wildcard_certificates=false
+      - allow_ip_sans=true
+      - allow_localhost=false
+      - enforce_hostnames=false
+      - server_flag=true
+      - client_flag=false
+      - code_signing_flag=false
+      - email_protection_flag=false
+      - key_type=ec
+      - key_bits=256
+      - key_usage=DigitalSignature
+      - ext_key_usage=ServerAuth
+      - no_store=true
+      - generate_lease=false
+      - require_cn=true
+      - "ttl={{ openbao_firewalld_leaf_ttl }}"
+      - "max_ttl={{ openbao_firewalld_leaf_max_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_firewalld_host_role_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Read the AppRole for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_host_approle_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Create the AppRole when missing for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}"
+      - "token_policies={{ [openbao_agent_token_self_policy | default('openbao-agent-token-self'), openbao_firewalld_host_policy] | join(',') }}"
+      - token_no_default_policy=true
+      - token_ttl=1h
+      - token_max_ttl=4h
+      - secret_id_ttl=0
+      - secret_id_num_uses=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_firewalld_host_approle_current.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Remember the AppRole settings for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_approle_data: >-
+      {{ (openbao_firewalld_host_approle_current.stdout | from_json).data
+         if openbao_firewalld_host_approle_current.rc == 0
+         else {'token_policies': [openbao_agent_token_self_policy | default('openbao-agent-token-self'), openbao_firewalld_host_policy],
+               'secret_id_num_uses': 0,
+               'secret_id_ttl': 0} }}
+
+- name: Ensure the firewalld-rest AppRole secret ID is reusable for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}/secret-id-num-uses"
+      - secret_id_num_uses=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_firewalld_host_approle_data.secret_id_num_uses | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
+- name: Ensure the firewalld-rest AppRole secret ID does not expire for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}/secret-id-ttl"
+      - secret_id_ttl=0
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_firewalld_host_approle_data.secret_id_ttl | default(-1)) != 0
+  changed_when: true
+  no_log: true
+
+- name: Remember the AppRole policies for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_host_approle_policies_current: >-
+      {{ openbao_firewalld_host_approle_data.token_policies | default([]) }}
+    openbao_firewalld_host_approle_policies_desired: >-
+      {{ ((openbao_firewalld_host_approle_data.token_policies | default([])) +
+          [openbao_agent_token_self_policy | default('openbao-agent-token-self'), openbao_firewalld_host_policy]) |
+         unique | list }}
+
+- name: Attach the firewalld-rest PKI policy to the AppRole for {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}/policies"
+      - "policies={{ openbao_firewalld_host_approle_policies_desired | join(',') }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_firewalld_host_policy not in openbao_firewalld_host_approle_policies_current or
+    openbao_agent_token_self_policy | default('openbao-agent-token-self') not in openbao_firewalld_host_approle_policies_current
+  changed_when: true
+  no_log: true
+
+- name: Read the role ID for the firewalld-rest AppRole on {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -field=role_id
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}/role-id"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_host_role_id
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Check for existing firewalld-rest credential files on {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - test
+      - -s
+      - "{{ openbao_firewalld_rest_role_id_file }}"
+      - -a
+      - -s
+      - "{{ openbao_firewalld_rest_secret_id_file }}"
+  delegate_to: "{{ openbao_firewalld_host }}"
+  become: true
+  register: openbao_firewalld_host_existing_credentials
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Mint a secret ID for the firewalld-rest AppRole on {{ openbao_firewalld_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -f
+      - -field=secret_id
+      - "auth/approle/role/{{ openbao_firewalld_host_approle }}/secret-id"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_host_secret_id
+  when: >-
+    (openbao_firewalld_rest_rotate_secret_ids | default(false) | bool) or
+    openbao_firewalld_host_existing_credentials.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Record the firewalld-rest enrollment for {{ openbao_firewalld_host }}
+  ansible.builtin.set_fact:
+    openbao_firewalld_enrollment: >-
+      {{ openbao_firewalld_enrollment | combine({openbao_firewalld_host: {
+           'role': openbao_firewalld_host_approle,
+           'pki_role': openbao_firewalld_host_role,
+           'role_id': openbao_firewalld_host_role_id.stdout | trim,
+           'secret_id': (openbao_firewalld_host_secret_id.stdout | default('') | trim)
+         }}) }}
+  no_log: true

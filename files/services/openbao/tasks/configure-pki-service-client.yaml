@@ -1,0 +1,378 @@
+---
+# Configures the pki-service client role for network-tools-mcp and issues its
+# client certificate/key when missing, near expiry, mismatched or rotated.
+#
+# The client role has client EKU only (server_flag=false) and the exact
+# identity network-tools-mcp.mesh.homelabb.cc. Issued material is written to
+# a root-only directory on the automation host; the private key is never
+# printed, logged or committed.
+- name: Require an OpenBao token for the client certificate
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_client_configure | default(false) | bool
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_firewalld_client_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Read the current network-tools-mcp client PKI role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_service_mount }}/roles/{{ openbao_firewalld_client_role }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_client_role_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current network-tools-mcp client PKI role
+  ansible.builtin.set_fact:
+    openbao_firewalld_client_role_data: >-
+      {{ (openbao_firewalld_client_role_current.stdout | from_json).data
+         if openbao_firewalld_client_role_current.rc == 0 else {} }}
+
+- name: Decide whether the network-tools-mcp client PKI role needs updating
+  ansible.builtin.set_fact:
+    openbao_firewalld_client_role_needs_update: >-
+      {{ openbao_firewalld_client_role_current.rc != 0 or
+         ((openbao_firewalld_client_role_data.allowed_domains | default([]) | sort) !=
+          [openbao_firewalld_client_identity]) or
+         not (openbao_firewalld_client_role_data.allow_bare_domains | default(false) | bool) or
+         (openbao_firewalld_client_role_data.allow_subdomains | default(true) | bool) or
+         (openbao_firewalld_client_role_data.allow_glob_domains | default(true) | bool) or
+         (openbao_firewalld_client_role_data.allow_any_name | default(true) | bool) or
+         (openbao_firewalld_client_role_data.allow_wildcard_certificates | default(true) | bool) or
+         (openbao_firewalld_client_role_data.allow_ip_sans | default(true) | bool) or
+         (openbao_firewalld_client_role_data.allow_localhost | default(true) | bool) or
+         (openbao_firewalld_client_role_data.enforce_hostnames | default(true) | bool) or
+         (openbao_firewalld_client_role_data.server_flag | default(true) | bool) or
+         not (openbao_firewalld_client_role_data.client_flag | default(false) | bool) or
+         (openbao_firewalld_client_role_data.code_signing_flag | default(true) | bool) or
+         (openbao_firewalld_client_role_data.email_protection_flag | default(true) | bool) or
+         not (openbao_firewalld_client_role_data.no_store | default(false) | bool) or
+         (openbao_firewalld_client_role_data.generate_lease | default(true) | bool) or
+         (openbao_firewalld_client_role_data.key_type | default('')) != 'ec' or
+         (openbao_firewalld_client_role_data.key_bits | default(0)) != 256 or
+         (openbao_firewalld_client_role_data.key_usage | default([]) | sort) != ['DigitalSignature'] or
+         (openbao_firewalld_client_role_data.ext_key_usage | default([]) | sort) != ['ClientAuth'] or
+         not (openbao_firewalld_client_role_data.require_cn | default(false) | bool) or
+         (openbao_firewalld_client_role_data.ttl | default(0)) != openbao_firewalld_client_ttl_seconds or
+         (openbao_firewalld_client_role_data.max_ttl | default(0)) != openbao_firewalld_client_max_ttl_seconds }}
+
+- name: Write the network-tools-mcp client PKI role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_service_mount }}/roles/{{ openbao_firewalld_client_role }}"
+      - "allowed_domains={{ openbao_firewalld_client_identity }}"
+      - allow_bare_domains=true
+      - allow_subdomains=false
+      - allow_glob_domains=false
+      - allow_any_name=false
+      - allow_wildcard_certificates=false
+      - allow_ip_sans=false
+      - allow_localhost=false
+      - enforce_hostnames=false
+      - server_flag=false
+      - client_flag=true
+      - code_signing_flag=false
+      - email_protection_flag=false
+      - key_type=ec
+      - key_bits=256
+      - key_usage=DigitalSignature
+      - ext_key_usage=ClientAuth
+      - no_store=true
+      - generate_lease=false
+      - require_cn=true
+      - "ttl={{ openbao_firewalld_client_ttl }}"
+      - "max_ttl={{ openbao_firewalld_client_max_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_firewalld_client_role_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Check the local firewalld-rest client files
+  ansible.builtin.stat:
+    path: "{{ openbao_firewalld_client_output_dir }}/{{ item }}"
+  loop:
+    - "{{ openbao_firewalld_client_ca_file }}"
+    - "{{ openbao_firewalld_client_cert_file }}"
+    - "{{ openbao_firewalld_client_key_file }}"
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_files
+
+- name: Decide whether the local firewalld-rest client files exist
+  ansible.builtin.set_fact:
+    openbao_firewalld_client_files_exist: >-
+      {{ (openbao_firewalld_client_files.results |
+          map(attribute='stat') | map(attribute='exists') |
+          select | list | length) == 3 }}
+
+- name: Check the existing firewalld-rest client certificate validity
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+      - -noout
+      - -checkend
+      - "{{ openbao_firewalld_client_renew_before_seconds }}"
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_cert_check
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: openbao_firewalld_client_files_exist | bool
+
+- name: Read the existing firewalld-rest client certificate subject
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+      - -noout
+      - -subject
+      - -nameopt
+      - RFC2253
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_cert_subject
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: openbao_firewalld_client_files_exist | bool
+
+- name: Read the existing firewalld-rest client certificate SANs
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+      - -noout
+      - -ext
+      - subjectAltName
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_cert_sans
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: openbao_firewalld_client_files_exist | bool
+
+- name: Decide whether the firewalld-rest client certificate must be issued
+  ansible.builtin.set_fact:
+    openbao_firewalld_client_issue_needed: >-
+      {{ (not openbao_firewalld_client_files_exist | bool) or
+         (openbao_firewalld_client_rotate | bool) or
+         (openbao_firewalld_client_cert_check.rc | default(1)) != 0 or
+         (('CN=' ~ openbao_firewalld_client_identity) not in
+          (openbao_firewalld_client_cert_subject.stdout | default(''))) or
+         (('dns:' ~ (openbao_firewalld_client_identity | lower)) not in
+          (openbao_firewalld_client_cert_sans.stdout | default('') | lower)) }}
+
+- name: Issue the network-tools-mcp firewalld-rest client certificate
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -format=json
+      - "{{ openbao_pki_service_mount }}/issue/{{ openbao_firewalld_client_role }}"
+      - "common_name={{ openbao_firewalld_client_identity }}"
+      - "alt_names={{ openbao_firewalld_client_identity }}"
+      - "ttl={{ openbao_firewalld_client_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_firewalld_client_issue
+  when: openbao_firewalld_client_issue_needed | bool
+  changed_when: true
+  no_log: true
+
+- name: Remember the issued firewalld-rest client certificate material
+  ansible.builtin.set_fact:
+    openbao_firewalld_client_issue_data: >-
+      {{ (openbao_firewalld_client_issue.stdout | from_json).data }}
+    openbao_firewalld_client_ca_chain: >-
+      {{ (openbao_firewalld_client_issue.stdout | from_json).data.ca_chain | default([]) }}
+    openbao_firewalld_client_root_pem: >-
+      {{ openbao_pki_service_root_cert_pem |
+         default(lookup('ansible.builtin.file',
+                        playbook_dir ~ '/files/services/openbao/config/pki-root-ca.pem')) }}
+  no_log: true
+  when:
+    - openbao_firewalld_client_issue_needed | bool
+    - not ansible_check_mode
+
+- name: Ensure the firewalld-rest client output directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_client_output_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  delegate_to: localhost
+  become: true
+  when:
+    - openbao_firewalld_client_issue_needed | bool
+    - not ansible_check_mode
+
+- name: Write the firewalld-rest client CA bundle
+  ansible.builtin.copy:
+    content: "{{ ((openbao_firewalld_client_ca_chain + [openbao_firewalld_client_root_pem]) | unique | join('\n') | trim) ~ '\n' }}"
+    dest: "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_ca_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  delegate_to: localhost
+  become: true
+  no_log: true
+  when:
+    - openbao_firewalld_client_issue_needed | bool
+    - not ansible_check_mode
+
+- name: Write the firewalld-rest client certificate chain
+  ansible.builtin.copy:
+    content: "{{ (openbao_firewalld_client_issue_data.certificate | trim) ~ '\n' ~ (openbao_firewalld_client_ca_chain | join('\n') | trim) ~ '\n' }}"
+    dest: "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  delegate_to: localhost
+  become: true
+  no_log: true
+  when:
+    - openbao_firewalld_client_issue_needed | bool
+    - not ansible_check_mode
+
+- name: Write the firewalld-rest client private key
+  ansible.builtin.copy:
+    content: "{{ openbao_firewalld_client_issue_data.private_key }}"
+    dest: "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_key_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  delegate_to: localhost
+  become: true
+  no_log: true
+  when:
+    - openbao_firewalld_client_issue_needed | bool
+    - not ansible_check_mode
+
+- name: Verify the local firewalld-rest client certificate chain
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - verify
+      - -purpose
+      - sslclient
+      - -CAfile
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_ca_file }}"
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_verify
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify the local firewalld-rest client certificate identity
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+      - -noout
+      - -subject
+      - -ext
+      - extendedKeyUsage
+      - -nameopt
+      - RFC2253
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_final_cert
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert the local firewalld-rest client certificate is valid and client-only
+  ansible.builtin.assert:
+    that:
+      - openbao_firewalld_client_verify.rc == 0
+      - ('CN=' ~ openbao_firewalld_client_identity) in openbao_firewalld_client_final_cert.stdout
+      - "'TLS Web Client Authentication' in openbao_firewalld_client_final_cert.stdout"
+      - "'TLS Web Server Authentication' not in openbao_firewalld_client_final_cert.stdout"
+    fail_msg: "The issued firewalld-rest client certificate failed verification."
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Read the local firewalld-rest client certificate public key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_cert_file }}"
+      - -noout
+      - -pubkey
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_cert_pub
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read the local firewalld-rest client private key public key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - pkey
+      - -in
+      - "{{ openbao_firewalld_client_output_dir }}/{{ openbao_firewalld_client_key_file }}"
+      - -pubout
+  delegate_to: localhost
+  become: true
+  register: openbao_firewalld_client_key_pub
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert the firewalld-rest client certificate and key match
+  ansible.builtin.assert:
+    that:
+      - (openbao_firewalld_client_cert_pub.stdout | trim) == (openbao_firewalld_client_key_pub.stdout | trim)
+    fail_msg: "The firewalld-rest client certificate and private key do not match."
+    quiet: true
+  when: not ansible_check_mode
