@@ -1759,6 +1759,199 @@ existing container credentials were left untouched.
   logged in successfully to all 7 newly enrolled hosts (`authentik`,
   `postgres`, `caddy-public`, `proxmox-backup`, `truenas`, `pong`, `dev-world`).
 
+### firewalld-rest mTLS service PKI (2026-12-31)
+
+`firewalld-rest.yaml` provisions the OpenBao PKI and the built-in alma-bootc
+`firewalld-rest` OpenBao service instance used by the `firewalld-dbus-rest`
+mTLS API. The contract is `braccae/firewalld-rest` README and
+`braccae/alma-bootc` PR #101 (`feature/firewalld-rest`, commit `0e452ed`).
+The play never edits alma-bootc or firewalld-rest; it consumes the image's
+`/usr/sbin/openbao-enroll-firewalld-rest` helper and systemd units.
+
+Targets: the `bootc` inventory group (`the-freezer`, `likes-it-cold`,
+`chuck`, `larry`) - all four are the alma-bootc hosts carrying the daemon,
+sysusers accounts (`fwrest`, `openbao-agent-firewalld-rest`), helper and units
+added by PR #101. `the-freezer` is also the OpenBao server host where the PKI
+tasks run.
+
+#### OpenBao objects
+
+Non-secret defaults live in
+`files/services/openbao/config/firewalld-rest-defaults.yml`. The playbook needs
+a short-lived `openbao_token` (vaulted vars or `-e`) for the server play only;
+no persistent service-account credential file is stored on dev-world.
+
+| Object | Details |
+| --- | --- |
+| `pki-service` mount | Dedicated service intermediate, `CN=homelab-openbao-service-intermediate-ca`, key generated inside OpenBao, CSR signed by the offline root in `/root/openbao-seal-backup/pki` (root key never leaves the automation host), 3-year cert, `max_lease_ttl=26280h`, URLs `https://openbao.mesh.homelabb.cc/v1/pki-service/{ca,crl}`, CRL expiry 72h. Re-runs never re-key or overwrite it. |
+| Server role `firewalld-rest-<host>` | One per bootc host on `pki-service` (not one shared role). `allowed_domains` from the host identity JSON (`fqdn`, `short_name`, `dns_names`); `allowed_ip_sans_cidr` from the host identity JSON `ips` (`/32` IPv4, `/128` IPv6); `allow_ip_sans=true`, `allow_bare_domains=true`, `allow_subdomains=false`, `allow_any_name=false`, `allow_wildcard_certificates=false`, `server_flag=true`, `client_flag=false`, `ext_key_usage=ServerAuth` only, `key_usage=DigitalSignature`, EC P-256, `require_cn=true`, `no_store=true`, `ttl=168h`, `max_ttl=720h`. |
+| Policy `openbao-agent-firewalld-rest-pki-<host>` | Only `update` on `pki-service/issue/firewalld-rest-<host>` (no KV or other-role access). |
+| AppRole `openbao-agent-firewalld-rest-<host>` | Policies `openbao-agent-firewalld-rest-pki-<host>` plus `openbao-agent-token-self`, `token_no_default_policy=true`, `token_ttl=1h`, `token_max_ttl=4h`, `secret_id_num_uses=0`, `secret_id_ttl=0`. Role ID/secret ID are passed as temp files to the image helper, which writes them to `/var/lib/openbao/firewalld-rest/{role-id,secret-id}` (`0640 root:openbao-agent-firewalld-rest`). A secret ID is minted only when the host has no credential files or `openbao_firewalld_rest_rotate_secret_ids=true`. |
+| Client role `firewalld-rest-client` | On `pki-service`, `allowed_domains` exactly `network-tools-mcp.mesh.homelabb.cc`, `allow_bare_domains=true`, `allow_subdomains=false`, `allow_any_name=false`, `allow_ip_sans=false`, `client_flag=true`, `server_flag=false`, `ext_key_usage=ClientAuth` only, EC P-256, `ttl=168h`, `max_ttl=720h`, `no_store=true`. Separate from the server roles/keys. |
+
+The client certificate and key are issued by the server play and written
+root-only on the automation host at
+`/root/openbao-seal-backup/firewalld-rest-client/` (`0700 root:root`):
+
+* `fwrest-ca.crt` - service intermediate followed by the offline root
+  (used by clients to verify host server leaves, which are installed as leaf
+  only);
+* `fwrest-client.crt` - leaf followed by the service intermediate;
+* `fwrest-client.key` - `0600 root:root`.
+
+The server play reissues only when the files are missing, the certificate has
+less than 24h left, the CN/SAN no longer matches, or
+`openbao_firewalld_client_rotate=true`. No key material is committed, printed
+or logged.
+
+#### Host enrollment and verification
+
+`files/services/openbao/tasks/enroll-firewalld-rest.yaml` runs per bootc host:
+
+1. Verifies `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem` is a valid
+   cert and `/run/openbao-agent/host/identity.json` is readable (host must
+   already be enrolled through the host PKI play).
+2. Requires the alma-bootc PR #101 helper and unit (or falls back to rendering
+   byte-identical `agent.hcl`/`install.conf` from
+   `config/templates/firewalld-rest-{agent.hcl,install.conf}.j2` when
+   `openbao_firewalld_rest_allow_fallback=true` and the unit exists).
+3. Writes the firewalld-rest AppRole credentials only when newly minted or
+   rotated, then invokes the image helper with the address, bootstrap CA,
+   `pki-service` mount and this host's `firewalld-rest-<host>` role. An
+   enrollment digest at `/etc/openbao-agent/firewalld-rest/.ansible-enrollment`
+   keeps re-runs at `changed=0` unless the address/mount/role/identity/CA changes.
+4. Starts the agent and certificate watcher, waits for the first staged
+   certificate, starts `openbao-cert-install@firewalld-rest.service`, starts
+   `firewalld-dbus-rest.service`, and asserts:
+   `/etc/pki/tls/certs/firewalld-rest.crt` is `root:fwrest 0644` with the
+   expected DNS SANs and CN, `/etc/pki/tls/private/firewalld-rest.key` is
+   `root:fwrest 0640` and matches the certificate, the chain verifies against the
+   root anchor, and `openbao-agent@firewalld-rest.service`,
+   `openbao-cert-install@firewalld-rest.path` and
+   `firewalld-dbus-rest.service` are all active and enabled.
+
+#### network-tools-mcp consumer requirements
+
+No change is needed in the `network-tools-mcp` repository itself; its config
+expects these files (see its `firewalld-hosts.yaml.example` and quadlet):
+
+| Consumer path (on the MCP host) | Container mount | Source on automation host |
+| --- | --- | --- |
+| `/etc/network-tools-mcp/certs/fwrest-ca.crt` | `/run/secrets/fwrest-ca.crt` | `/root/openbao-seal-backup/firewalld-rest-client/fwrest-ca.crt` |
+| `/etc/network-tools-mcp/certs/fwrest-client.crt` | `/run/secrets/fwrest-client.crt` | `/root/openbao-seal-backup/firewalld-rest-client/fwrest-client.crt` |
+| `/etc/network-tools-mcp/certs/fwrest-client.key` | `/run/secrets/fwrest-client.key` | `/root/openbao-seal-backup/firewalld-rest-client/fwrest-client.key` |
+
+`firewalld-hosts.yaml` sets `ca_file: /run/secrets/fwrest-ca.crt`,
+`client_cert: /run/secrets/fwrest-client.crt` and
+`client_key: /run/secrets/fwrest-client.key`. The client identity is the exact
+CN/DNS SAN `network-tools-mcp.mesh.homelabb.cc`, matching the alma-bootc unit's
+`--mtls-allowed-clients`. The host daemon verifies clients against the root
+anchor only, so the client must present `fwrest-client.crt` with its intermediate
+chain; clients must trust `fwrest-ca.crt` because hosts install only the leaf
+certificate.
+
+#### Runbook
+
+```bash
+export ANSIBLE_VAULT_PASSWORD_FILE=/path/to/vault-pass
+
+# Static checks
+ansible-playbook firewalld-rest.yaml --syntax-check
+ansible-lint firewalld-rest.yaml
+
+# Server side only (pki-service, per-host roles/policies/AppRoles, client cert)
+ansible-playbook firewalld-rest.yaml --limit the-freezer \
+  -e openbao_token="$OPENBAO_TOKEN" \
+  -e openbao_firewalld_rest_enabled=false
+
+# Dry run of server + one host (after bootc hosts run an image with PR #101)
+ansible-playbook firewalld-rest.yaml --check --limit the-freezer,larry \
+  -e openbao_token="$OPENBAO_TOKEN"
+
+# Full roll-out to the bootc group
+ansible-playbook firewalld-rest.yaml -e openbao_token="$OPENBAO_TOKEN"
+
+# Rotate the network-tools-mcp client certificate
+ansible-playbook firewalld-rest.yaml --limit the-freezer \
+  -e openbao_token="$OPENBAO_TOKEN" \
+  -e openbao_firewalld_client_rotate=true
+
+# Rotate AppRole secret IDs and force re-render on the hosts
+ansible-playbook firewalld-rest.yaml -e openbao_token="$OPENBAO_TOKEN" \
+  -e openbao_firewalld_rest_rotate_secret_ids=true \
+  -e openbao_firewalld_rest_force_reenroll=true
+```
+
+Useful read-only verification on a bootc host (after upgrade and enrollment):
+
+```bash
+sudo openbao-agent-status firewalld-rest
+sudo systemctl is-active openbao-agent@firewalld-rest.service \
+  firewalld-dbus-rest.service openbao-cert-install@firewalld-rest.path
+sudo systemctl is-enabled openbao-agent@firewalld-rest.service \
+  firewalld-dbus-rest.service openbao-cert-install@firewalld-rest.path
+sudo stat -c '%n %U:%G %a' /etc/pki/tls/certs/firewalld-rest.crt \
+  /etc/pki/tls/private/firewalld-rest.key
+sudo openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem \
+  -untrusted /var/lib/openbao/firewalld-rest/staging/ca-chain.pem \
+  /etc/pki/tls/certs/firewalld-rest.crt
+```
+
+#### Live evidence and remaining steps (2026-12-31)
+
+* `pki-service` was created on the-freezer with an intermediate
+  (`CN=homelab-openbao-service-intermediate-ca`, serial
+  `40890F51C29266A6706238F37A3D88CA6B0D4A85`, issuer `O=homelab,
+  CN=homelab-openbao-root-ca`, valid 2026-12-31 to 2029-12-30) signed by the
+  offline root. Its four per-host roles/policies/AppRoles and
+  `firewalld-rest-client` role were created and read back; the client cert
+  was issued to the root-only directory above.
+* Role isolation was verified with a temporary token holding larry's policy:
+  issuing `pki-service/issue/firewalld-rest-larry` with larry's identity
+  succeeded; larry's role with chuck's identity was rejected; another host's
+  role, the client role, and `kv get homelab/pki/root-ca` were all denied.
+  The client role rejects any identity other than
+  `network-tools-mcp.mesh.homelabb.cc`.
+* The full playbook was run end to end against an ephemeral systemd container
+  from the published `ghcr.io/braccae/alma:latest` image (revision
+  `a562c65`, which includes PR #101). The helper enrolled the instance, the
+  agent issued a real server certificate from the per-host role, the installer
+  installed it, and all three units were active and enabled; a re-run reported
+  `changed=0`. Against the running daemon in that container:
+  `/v1/health` without a client cert -> `200 {"status":"ok"}`;
+  `/v1/zones/public/ports` without a client cert -> `401 unauthorized`;
+  the same protected endpoint with the issued `network-tools-mcp` client
+  cert/key -> `200 {"zone":"public","ports":[]}`; the installed cert was
+  `root:fwrest 0644`, key `root:fwrest 0640`.
+* The real bootc hosts still run pre-PR #101 images (no
+  `/usr/sbin/openbao-enroll-firewalld-rest`,
+  `/usr/local/bin/firewalld-dbus-rest` or
+  `firewalld-dbus-rest.service`), so live host enrollment is intentionally
+  not applied yet. `--check --limit larry` passed the host-enrollment
+  preconditions (root anchor and identity valid) and stopped at the explicit
+  assert:
+
+```
+TASK [Check the alma-bootc firewalld-rest image files] *************************
+ok: [larry] => (item=/usr/sbin/openbao-enroll-firewalld-rest) => {... "stat": {"exists": false}}
+ok: [larry] => (item=/usr/lib/systemd/system/firewalld-dbus-rest.service) => {... "stat": {"exists": false}}
+TASK [Require the alma-bootc firewalld-rest image contract] ********************
+fatal: [larry]: FAILED! => {"assertion": "openbao_firewalld_rest_helper_exists | bool or (openbao_firewalld_rest_allow_fallback | bool and openbao_firewalld_rest_unit_exists | bool)", "changed": false, "evaluated_to": false, "msg": "larry does not have the alma-bootc firewalld-rest image files yet (helper /usr/sbin/openbao-enroll-firewalld-rest and/or firewalld-dbus-rest.service); update to an alma-bootc image that includes PR #101 before enrolling the service instance."}
+```
+
+* Remaining owner steps: (1) upgrade/reboot the four bootc hosts onto the
+  alma-bootc image containing PR #101 (owned by the alma-bootc landing work);
+  (2) run `firewalld-rest.yaml` against the fleet so each host receives its
+  AppRole credentials and certificate; (3) deploy/update `network-tools-mcp`
+  with the host list and copy the three files from
+  `/root/openbao-seal-backup/firewalld-rest-client/` to its certs directory;
+  (4) review/approve the additive OpenBao policies, AppRoles and client role
+  created by this rollout; (5) move the client key and
+  `/root/openbao-seal-backup/pki/root-ca.key` to owner-controlled custody as
+  with the seal key.
+* `ansible-lint firewalld-rest.yaml` (production profile) and
+  `ansible-playbook firewalld-rest.yaml --syntax-check` pass with 0 failures.
+
 ### Rollback
 
 1. Stop delivering host certs: set `openbao_agent_pki_enabled: false` and

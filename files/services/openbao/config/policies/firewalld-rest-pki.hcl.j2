@@ -1,0 +1,7 @@
+# Least-privilege policy for the firewalld-rest OpenBao service agent on
+# {{ openbao_firewalld_host }}. It may only issue this host's own server
+# certificate role on the pki-service mount; it cannot mint another host's
+# name or read unrelated secrets.
+path "{{ openbao_pki_service_mount }}/issue/{{ openbao_firewalld_host_role }}" {
+  capabilities = ["update"]
+}

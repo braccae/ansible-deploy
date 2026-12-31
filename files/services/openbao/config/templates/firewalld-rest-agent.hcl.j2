@@ -1,0 +1,61 @@
+# OpenBao Agent template for the built-in firewalld-rest service instance.
+# Rendered by openbao-enroll-firewalld-rest into
+# /etc/openbao-agent/firewalld-rest/agent.hcl.
+#
+# The server certificate is requested from the service PKI role using the same
+# host identity SANs as the host certificate, but with a separate key and PKI
+# role. The staged material is installed by openbao-cert-install@firewalld-rest
+# into /etc/pki/tls/{certs,private}/firewalld-rest.*.
+
+vault {
+  address = {{ openbao_firewalld_rest_address | to_json }}
+{% if openbao_firewalld_rest_bootstrap_ca_src | length > 0 %}
+  ca_cert = "/etc/openbao-agent/firewalld-rest/bootstrap-ca.pem"
+{% endif %}
+{% if openbao_firewalld_rest_server_name | length > 0 %}
+  tls_server_name = {{ openbao_firewalld_rest_server_name | to_json }}
+{% endif %}
+}
+
+auto_auth {
+  method "approle" {
+    config = {
+      role_id_file_path = "/var/lib/openbao/firewalld-rest/role-id"
+      secret_id_file_path = "/var/lib/openbao/firewalld-rest/secret-id"
+      remove_secret_id_file_after_reading = false
+    }
+  }
+}
+
+template_config {
+  exit_on_retry_failure = false
+  static_secret_render_interval = "5m"
+}
+
+template {
+  contents = <<EOT
+{% raw %}{{- with $raw := file "/run/openbao-agent/host/identity.json" -}}
+{{- $identity := $raw | parseJSON -}}
+{{- $dns := "" -}}
+{{- range $i, $name := $identity.dns_names -}}
+{{- if $i }}{{ $dns = printf "%s," $dns }}{{ end -}}
+{{- $dns = printf "%s%s" $dns $name -}}
+{{- end -}}
+{{- $ips := "" -}}
+{{- range $i, $ip := $identity.ips -}}
+{{- if $i }}{{ $ips = printf "%s," $ips }}{{ end -}}
+{{- $ips = printf "%s%s" $ips $ip -}}
+{{- end -}}
+{{- with pkiCert "{% endraw %}{{ openbao_pki_service_mount }}/issue/{{ openbao_firewalld_host_role }}{% raw %}" (printf "common_name=%s" $identity.fqdn) (printf "alt_names=%s" $dns) (printf "ip_sans=%s" $ips) -}}
+{{ .Cert }}
+{{ .CA }}
+{{ .Key }}
+{{- .Key | writeToFile "/var/lib/openbao/firewalld-rest/staging/key.pem" "openbao-agent-firewalld-rest" "openbao-agent-firewalld-rest" "0600" -}}
+{{- .CA | writeToFile "/var/lib/openbao/firewalld-rest/staging/ca-chain.pem" "openbao-agent-firewalld-rest" "openbao-agent-firewalld-rest" "0644" -}}
+{{- .Cert | writeToFile "/var/lib/openbao/firewalld-rest/staging/cert.pem" "openbao-agent-firewalld-rest" "openbao-agent-firewalld-rest" "0644" -}}
+{{- end -}}
+{{- end -}}{% endraw %}{{ '\n' }}EOT
+  destination = "/var/lib/openbao/firewalld-rest/staging/bundle.pem"
+  perms = "0600"
+  error_on_missing_key = true
+}

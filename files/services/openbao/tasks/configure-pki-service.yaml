@@ -1,0 +1,396 @@
+---
+# Configures the OpenBao service PKI mount (pki-service) used by the
+# alma-bootc built-in firewalld-rest OpenBao instance.
+#
+# Same offline-root model as configure-pki.yaml: the root CA key stays
+# root-only on the automation host (/root/openbao-seal-backup/pki), OpenBao
+# generates the pki-service intermediate key internally and exports only the
+# CSR, the offline root signs it, and the signed certificate is imported back.
+#
+# Idempotent and gated: re-runs never regenerate the root or overwrite an
+# existing pki-service intermediate. Requires openbao_token (root/sudo, never
+# committed).
+- name: Require an OpenBao token for the service PKI
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_service_configure | default(false) | bool
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_pki_service_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Look up the OpenBao service user for the service PKI
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_pki_service_passwd
+
+- name: Remember the OpenBao service user IDs for the service PKI
+  ansible.builtin.set_fact:
+    openbao_uid: >-
+      {{ openbao_pki_service_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+    openbao_gid: >-
+      {{ openbao_pki_service_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][2] }}
+
+- name: Check the offline root CA helper on the automation host
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+  delegate_to: localhost
+  become: false
+  register: openbao_pki_service_offline_helper
+
+- name: Require the offline root CA helper
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_service_offline_helper.stat.exists
+    fail_msg: >-
+      {{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh
+      is missing.
+    quiet: true
+
+- name: Read the mounted secrets engines for the service PKI
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_service_mounts
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Remember the current secrets engines for the service PKI
+  ansible.builtin.set_fact:
+    openbao_pki_service_mounts_current: "{{ openbao_pki_service_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible service PKI mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_pki_service_mount ~ '/') not in openbao_pki_service_mounts_current or
+        openbao_pki_service_mounts_current[openbao_pki_service_mount ~ '/'].type == 'pki'
+    fail_msg: "The existing {{ openbao_pki_service_mount }}/ mount is not a PKI secrets engine."
+    quiet: true
+
+- name: Enable the service PKI mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_pki_service_mount }}"
+      - "-max-lease-ttl={{ openbao_pki_service_max_lease_ttl }}"
+      - pki
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_pki_service_mount ~ '/') not in openbao_pki_service_mounts_current
+  changed_when: true
+  no_log: true
+
+- name: Tune the service PKI mount maximum lease TTL
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - tune
+      - "-max-lease-ttl={{ openbao_pki_service_max_lease_ttl }}"
+      - "{{ openbao_pki_service_mount }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    (openbao_pki_service_mount ~ '/') in openbao_pki_service_mounts_current and
+    ((openbao_pki_service_mounts_current[openbao_pki_service_mount ~ '/'].config.max_lease_ttl | default(0))
+     != openbao_pki_service_max_lease_ttl_seconds)
+  changed_when: true
+  no_log: true
+
+- name: Read the service intermediate CA certificate
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -field=certificate
+      - "{{ openbao_pki_service_mount }}/cert/ca"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_service_intermediate_ca
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Decide whether the service intermediate CA exists
+  ansible.builtin.set_fact:
+    openbao_pki_service_intermediate_missing: >-
+      {{ openbao_pki_service_intermediate_ca.rc != 0 or
+         openbao_pki_service_intermediate_ca.stdout | trim | length == 0 }}
+
+- name: Ensure the offline root CA exists for the service PKI
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - ensure-root
+  delegate_to: localhost
+  become: true
+  environment:
+    OPENBAO_PKI_ROOT_DAYS: "{{ openbao_pki_root_days }}"
+    OPENBAO_PKI_INTERMEDIATE_DAYS: "{{ openbao_pki_service_intermediate_days }}"
+  when: openbao_pki_service_intermediate_missing | bool
+  changed_when: false
+
+- name: Read the offline root CA certificate for the service PKI
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - show-root-cert
+  delegate_to: localhost
+  become: true
+  register: openbao_pki_service_root_cert_offline
+  changed_when: false
+  check_mode: false
+
+- name: Remember the service PKI root CA certificate
+  ansible.builtin.set_fact:
+    openbao_pki_service_root_cert_pem: "{{ openbao_pki_service_root_cert_offline.stdout | trim }}"
+
+- name: Generate the service intermediate CA key and CSR inside OpenBao
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -field=csr
+      - "{{ openbao_pki_service_mount }}/intermediate/generate/internal"
+      - "common_name={{ openbao_pki_service_intermediate_common_name }}"
+      - "ttl={{ openbao_pki_service_intermediate_ttl }}"
+      - key_type=ec
+      - key_bits=256
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_service_csr
+  changed_when: true
+  no_log: true
+  when: openbao_pki_service_intermediate_missing | bool
+
+- name: Save the service intermediate CSR on the server
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_service_csr.stdout }}\n"
+    dest: "{{ openbao_pki_service_csr_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_pki_service_intermediate_missing | bool
+
+- name: Sign the service intermediate CSR with the offline root CA
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/files/services/openbao/scripts/pki/openbao-offline-ca.sh"
+      - "--root-dir"
+      - "{{ openbao_pki_root_dir }}"
+      - sign-intermediate
+      - "-"
+    stdin: "{{ openbao_pki_service_csr.stdout }}"
+  delegate_to: localhost
+  become: true
+  environment:
+    OPENBAO_PKI_ROOT_DAYS: "{{ openbao_pki_root_days }}"
+    OPENBAO_PKI_INTERMEDIATE_DAYS: "{{ openbao_pki_service_intermediate_days }}"
+  register: openbao_pki_service_signed_intermediate
+  changed_when: true
+  when: openbao_pki_service_intermediate_missing | bool
+
+- name: Save the signed service intermediate certificate on the server
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_service_signed_intermediate.stdout }}\n"
+    dest: "{{ openbao_pki_service_cert_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: openbao_pki_service_intermediate_missing | bool
+
+- name: Import the signed service intermediate certificate into OpenBao
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_service_mount }}/intermediate/set-signed"
+      - "certificate=@/openbao/config/{{ openbao_pki_service_cert_server_path | basename }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_service_intermediate_missing | bool
+  changed_when: true
+  no_log: true
+
+- name: Publish the root CA certificate on the server for the service PKI
+  ansible.builtin.copy:
+    content: "{{ openbao_pki_service_root_cert_pem }}\n"
+    dest: "{{ openbao_pki_service_root_ca_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the service PKI URL configuration
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_service_mount }}/config/urls"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_service_urls_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current service PKI URL configuration
+  ansible.builtin.set_fact:
+    openbao_pki_service_urls_data: >-
+      {{ ((openbao_pki_service_urls_current.stdout | from_json).data | default({}))
+         if openbao_pki_service_urls_current.rc == 0 else {} }}
+
+- name: Decide whether the service PKI URL configuration needs updating
+  ansible.builtin.set_fact:
+    openbao_pki_service_urls_needs_update: >-
+      {{ openbao_pki_service_urls_current.rc != 0 or
+         (openbao_pki_service_urls_data.issuing_certificates | default([]))
+         != [openbao_pki_service_url_issuing_certificate] or
+         (openbao_pki_service_urls_data.crl_distribution_points | default([]))
+         != [openbao_pki_service_url_crl_distribution_points] }}
+
+- name: Configure the service PKI URLs
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_service_mount }}/config/urls"
+      - "issuing_certificates={{ openbao_pki_service_url_issuing_certificate }}"
+      - "crl_distribution_points={{ openbao_pki_service_url_crl_distribution_points }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_service_urls_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Read the service PKI CRL configuration
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_service_mount }}/config/crl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_pki_service_crl_current
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current service PKI CRL configuration
+  ansible.builtin.set_fact:
+    openbao_pki_service_crl_data: >-
+      {{ ((openbao_pki_service_crl_current.stdout | from_json).data | default({}))
+         if openbao_pki_service_crl_current.rc == 0 else {} }}
+
+- name: Decide whether the service PKI CRL configuration needs updating
+  ansible.builtin.set_fact:
+    openbao_pki_service_crl_needs_update: >-
+      {{ openbao_pki_service_crl_current.rc != 0 or
+         (openbao_pki_service_crl_data.disable | default(false) | bool) or
+         (openbao_pki_service_crl_data.expiry | default('')) not in
+         [openbao_pki_service_crl_expiry, openbao_pki_service_crl_expiry ~ '0m0s',
+          openbao_pki_service_crl_expiry_seconds ~ ''] }}
+
+- name: Configure the service PKI CRL
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_service_mount }}/config/crl"
+      - "expiry={{ openbao_pki_service_crl_expiry }}"
+      - disable=false
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_pki_service_crl_needs_update | bool
+  changed_when: true
+  no_log: true
