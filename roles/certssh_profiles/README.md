@@ -15,6 +15,11 @@ See `defaults/main.yml`:
 - `certssh_profiles_version`: `1`
 - `certssh_profiles_list`: 13 OpenBao-enrolled hosts with principals and verified
   non-Tailscale hostnames/IPs.
+- `certssh_profiles_install_binary`: `false` (opt-in for non-bootc workstations such as
+  `dev-world`; installs pinned `certssh_profiles_version_pin` with SHA256 verification).
+- `certssh_profiles_manage_config`: `false` (opt-in for non-bootc workstations; deploys
+  `/etc/certssh/config.yaml` pointing at `certssh_profiles_openbao_address` and
+  `certssh_profiles_path`).
 
 ## Usage
 

@@ -14,3 +14,73 @@
     owner: "{{ certssh_profiles_owner }}"
     group: "{{ certssh_profiles_group }}"
     mode: "{{ certssh_profiles_mode }}"
+
+- name: Deploy certssh client configuration
+  when: certssh_profiles_manage_config | bool
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ certssh_profiles_config_path }}"
+    owner: "{{ certssh_profiles_owner }}"
+    group: "{{ certssh_profiles_group }}"
+    mode: "{{ certssh_profiles_mode }}"
+
+- name: Install certssh binary on non-bootc workstations
+  when: certssh_profiles_install_binary | bool
+  block:
+    - name: Check installed certssh version
+      ansible.builtin.command:
+        argv: ["{{ certssh_profiles_binary_path }}", version]
+      register: certssh_profiles_installed_version
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    - name: Download and install certssh release archive
+      when: >-
+        certssh_profiles_installed_version.rc != 0 or
+        ('certssh ' ~ certssh_profiles_version_pin) not in (certssh_profiles_installed_version.stdout | trim)
+      block:
+        - name: Map ansible architecture to certssh release arch
+          ansible.builtin.set_fact:
+            certssh_profiles_arch: >-
+              {{ {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[ansible_architecture] }}
+
+        - name: Create temporary directory for certssh download
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: certssh-
+          register: certssh_profiles_tmpdir
+
+        - name: Download certssh archive with checksum verification
+          vars:
+            certssh_profiles_archive: >-
+              certssh_{{ certssh_profiles_version_pin }}_linux_{{ certssh_profiles_arch }}.tar.gz
+          ansible.builtin.get_url:
+            url: >-
+              {{ certssh_profiles_release_base_url }}/v{{ certssh_profiles_version_pin }}/{{ certssh_profiles_archive }}
+            dest: "{{ certssh_profiles_tmpdir.path }}/certssh.tar.gz"
+            checksum: "{{ certssh_profiles_checksums[certssh_profiles_arch] }}"
+            mode: "0644"
+
+        - name: Extract certssh binary
+          ansible.builtin.unarchive:
+            src: "{{ certssh_profiles_tmpdir.path }}/certssh.tar.gz"
+            dest: "{{ certssh_profiles_tmpdir.path }}"
+            remote_src: true
+            include:
+              - certssh
+
+        - name: Install certssh binary
+          ansible.builtin.copy:
+            src: "{{ certssh_profiles_tmpdir.path }}/certssh"
+            dest: "{{ certssh_profiles_binary_path }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+      always:
+        - name: Remove temporary directory for certssh download
+          when: certssh_profiles_tmpdir is defined and certssh_profiles_tmpdir.path is defined
+          ansible.builtin.file:
+            path: "{{ certssh_profiles_tmpdir.path }}"
+            state: absent
