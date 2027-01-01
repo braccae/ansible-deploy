@@ -9,6 +9,41 @@ certssh_profiles_mode: "0644"
 # certssh profiles.yaml schema version.
 certssh_profiles_version: 1
 
+# Optional binary installation for non-bootc workstations (fedora-bootc hosts
+# bake /usr/bin/certssh into the OS image).
+certssh_profiles_install_binary: false
+certssh_profiles_version_pin: "0.9.0"
+certssh_profiles_binary_path: /usr/bin/certssh
+certssh_profiles_release_base_url: "https://github.com/vexxhost/certssh/releases/download"
+certssh_profiles_checksums:
+  amd64: "sha256:d59d5737d62533f7263849495ed52c69b3e9fe68733b0f64213e9a7bd31f87be"
+  arm64: "sha256:80835a38346c2cfd434f7cd2dc245c55a9dc7b927b6710604e142f2a329bc0a8"
+
+# Optional client config (/etc/certssh/config.yaml) for non-bootc workstations.
+certssh_profiles_manage_config: false
+certssh_profiles_config_path: /etc/certssh/config.yaml
+certssh_profiles_context_name: openbao.homelabb.cc
+certssh_profiles_openbao_address: https://openbao.homelabb.cc
+certssh_profiles_login_method: oidc
+certssh_profiles_oidc_mount: oidc
+certssh_profiles_ssh_user_ca_mount: ssh-client-signer
+certssh_profiles_ssh_host_ca_mount: "-"
+certssh_profiles_ssh_role: homelab-user
+certssh_profiles_offer_upstream_on_match: false
+
+# Optional AppRole-to-token helper for headless workstations (certssh v0.9.0
+# supports only `oidc` and `token` login methods natively). Credential files
+# (role-id and secret-id) are provisioned out-of-band with mode 0600 and are
+# never stored in git.
+certssh_profiles_approle_enabled: false
+certssh_profiles_approle_mount: approle
+certssh_profiles_approle_user: root
+certssh_profiles_approle_group: root
+certssh_profiles_approle_dir: /etc/certssh/approle
+certssh_profiles_approle_helper_path: /usr/local/bin/certssh-approle-login
+certssh_profiles_approle_timer_enabled: false
+certssh_profiles_approle_timer_interval: 45m
+
 # Homelab hosts whose sshd trusts the OpenBao SSH user CA
 # (TrustedUserCAKeys /etc/ssh/openbao_user_ca.pub via OpenBao ssh-client-signer).
 #
@@ -110,6 +145,7 @@ certssh_profiles_list:
     hosts:
       - truenas
       - truenas.lab.lan
+      - cold-war
       - 10.8.10.148
 
   - name: pong

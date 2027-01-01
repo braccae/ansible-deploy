@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+current: {{ certssh_profiles_context_name }}
+contexts:
+  {{ certssh_profiles_context_name }}:
+    backend: openbao
+    address: {{ certssh_profiles_openbao_address }}
+    login:
+      human:
+        method: {{ certssh_profiles_login_method }}
+{% if certssh_profiles_login_method == 'oidc' %}
+        mount: {{ certssh_profiles_oidc_mount }}
+{% endif %}
+    ca:
+      user: {{ certssh_profiles_ssh_user_ca_mount }}
+      host: "{{ certssh_profiles_ssh_host_ca_mount }}"
+    roles:
+      human: {{ certssh_profiles_ssh_role }}
+    profiles:
+      source: file
+      path: {{ certssh_profiles_path }}
+agent:
+  # Keep agent.upstream unset here so KeePassXC can add keys directly into
+  # certssh (via SSH_AUTH_SOCK) and users remain free to configure an upstream
+  # agent in ~/.config/certssh/config.yaml if needed.
+  offer_upstream_on_match: {{ certssh_profiles_offer_upstream_on_match | bool | lower }}
