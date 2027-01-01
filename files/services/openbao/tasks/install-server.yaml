@@ -187,18 +187,44 @@
     quiet: true
   when: not (openbao_tls_disable | default(true) | bool)
 
+# The listener CA key and server key live in a root-only directory on the
+# controller, so read the sources through localhost become and pass their
+# content to the server instead of copying them as the login user.
+- name: Read the OpenBao listener certificate on the controller
+  ansible.builtin.slurp:
+    src: >-
+      {{ openbao_tls_cert_src if openbao_tls_cert_src.startswith('/')
+         else (playbook_dir ~ '/' ~ openbao_tls_cert_src) }}
+  delegate_to: localhost
+  become: true
+  check_mode: false
+  register: openbao_tls_cert_local
+  when: not (openbao_tls_disable | default(true) | bool)
+
 - name: Install the OpenBao listener certificate
   ansible.builtin.copy:
-    src: "{{ openbao_tls_cert_src }}"
+    content: "{{ openbao_tls_cert_local.content | b64decode }}"
     dest: "{{ openbao_server_root }}/config/tls/server.crt"
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
     mode: "0644"
   when: not (openbao_tls_disable | default(true) | bool)
 
+- name: Read the OpenBao listener key on the controller
+  ansible.builtin.slurp:
+    src: >-
+      {{ openbao_tls_key_src if openbao_tls_key_src.startswith('/')
+         else (playbook_dir ~ '/' ~ openbao_tls_key_src) }}
+  delegate_to: localhost
+  become: true
+  check_mode: false
+  register: openbao_tls_key_local
+  no_log: true
+  when: not (openbao_tls_disable | default(true) | bool)
+
 - name: Install the OpenBao listener key
   ansible.builtin.copy:
-    src: "{{ openbao_tls_key_src }}"
+    content: "{{ openbao_tls_key_local.content | b64decode }}"
     dest: "{{ openbao_server_root }}/config/tls/server.key"
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
@@ -210,9 +236,22 @@
 # the in-container CLI, must verify a private CA.
 # openbao_tls_ca_file is the path inside the container (used by the quadlet's
 # BAO_CACERT); on the host the file lives next to the listener certificate.
+- name: Read the OpenBao listener CA certificate on the controller
+  ansible.builtin.slurp:
+    src: >-
+      {{ openbao_tls_ca_src if openbao_tls_ca_src.startswith('/')
+         else (playbook_dir ~ '/' ~ openbao_tls_ca_src) }}
+  delegate_to: localhost
+  become: true
+  check_mode: false
+  register: openbao_tls_ca_local
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_ca_src | default('') | length > 0
+
 - name: Install the OpenBao listener CA certificate
   ansible.builtin.copy:
-    src: "{{ openbao_tls_ca_src }}"
+    content: "{{ openbao_tls_ca_local.content | b64decode }}"
     dest: "{{ openbao_server_root }}/config/tls/{{ openbao_tls_ca_file | default('/openbao/config/tls/ca.crt') | basename }}"
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
