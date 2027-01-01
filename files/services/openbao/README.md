@@ -1996,25 +1996,58 @@ sudo openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
   and each agent logged `renewed auth token` after restart (no no-route errors
   after that restart). The container-layout hosts (`ping`, `authentik`,
   `postgres`) are active as well.
-* **Listener certificate SAN is still blocked:** the OpenBao listener binds
-  `10.8.10.3:8200`, and its certificate is still
-  `O=homelab,CN=openbao.mesh.homelabb.cc` issued by
-  `CN=homelab-openbao-ca` with SANs `DNS:openbao.mesh.homelabb.cc,
-  IP:10.8.10.237, IP:127.0.0.1`. The documented listener CA material
-  directory `/root/openbao-seal-backup/tls/` (`openbao-ca.key`,
-  `openbao-ca.crt`, `openbao-server.key`, `openbao-server.crt`) is not
-  present on dev-world (only `pki/` and `firewalld-rest-client/` remain), and
-  a content search for a private key matching the listener CA public key
-  across dev-world, the-freezer, likes-it-cold, larry, chuck, ping and
-  caddy-public found no match. The CA certificate itself is still valid
-  (`CN=homelab-openbao-ca`, SHA-256
-  `82:D9:2E:75:10:93:7A:66:C4:97:79:41:B9:7F:0C:52:21:AB:6D:55:1C:09:5F:68:A8:8F:F6:0D:45:18:88:6D`,
-  expires 2036-12-18) and all clients now verify the listener by its
-  `openbao.mesh.homelabb.cc` DNS SAN (`tls_server_name` /
-  `BAO_TLS_SERVER_NAME`), so OpenBao access works without reissuing the
-  cert. Reissuing under the current CA requires restoring
-  `/root/openbao-seal-backup/tls/openbao-ca.key` (or owner approval to rotate
-  the listener CA and redistribute its cert).
+* **Listener CA rotation completed (2026-12-31, owner approved):** the old
+  listener CA key was missing, so a new offline internal listener CA and
+  listener server certificate were generated root-only on dev-world in
+  `/root/openbao-seal-backup/tls/`:
+  * `openbao-ca.key` (`0400 root:root`; never committed or printed; owner
+    custody path), `openbao-ca.crt` (`0444`), subject
+    `O=homelab, CN=homelab-openbao-ca`, SHA-256
+    `24:95:E2:8D:E7:DD:94:D1:39:20:E3:08:61:7A:A3:BB:48:32:7C:88:3F:2F:E9:27:82:6C:59:8F:43:FB:37:CE`,
+    valid 2027-01-01 to 2036-12-29;
+  * `openbao-server.key` (`0400 root:root`), `openbao-server.crt` (`0444`),
+    subject `O=homelab, CN=openbao.mesh.homelabb.cc`, SHA-256
+    `75:3E:F0:2E:B8:AF:94:A9:6A:23:50:58:31:0F:0B:1A:C7:D3:70:E2:DB:0B:E4:8D:3A:3E:A8:01:EE:FF:30:B1`,
+    SANs `DNS:openbao.mesh.homelabb.cc, IP:10.8.10.3, IP:127.0.0.1`,
+    valid 2027-01-01 to 2029-04-05.
+  The old listener certificate (SHA-256
+  `78:A9:51:BB:B8:C1:9A:6A:0E:BF:93:87:9C:B3:94:68:61:0A:3D:3D:D2:E3:EF:7A:4A:69:EA:F9:BC:41:80:C1`,
+  SAN `IP:10.8.10.237`) was replaced. The overlap rollout was: (1) write an
+  old+new CA bundle to `/var/appdata/openbao/config/tls/ca.crt`, all seven
+  OpenBao agent CA files (`bootstrap-ca.pem`/`ca.pem`), all four
+  firewalld-rest agent `bootstrap-ca.pem` files, the three proxy Caddy
+  `openbao-ca.pem` files and caddy-public `/data/openbao-ca.pem`; (2) restart
+  agents and confirm they still renewed tokens against the old listener;
+  (3) switch `/var/appdata/openbao/config/tls/server.crt`/`.key` to the new
+  pair and restart the `openbao.service` user unit; (4) replace every trust
+  file and repo `files/services/openbao/config/ca.crt` with the new CA only.
+  Verification from larry against `10.8.10.3:8200` with the new CA:
+  `curl --cacert <new-ca> https://10.8.10.3:8200/v1/sys/health` -> `HTTP 200`;
+  `curl --cacert <new-ca> --resolve openbao.mesh.homelabb.cc:8200:10.8.10.3
+  https://openbao.mesh.homelabb.cc:8200/v1/sys/health` -> `HTTP 200`;
+  `openssl s_client ... -verify_return_error` -> `Verify return code: 0 (ok)`;
+  presented cert is the new cert above.
+  `https://openbao.mesh.homelabb.cc/v1/sys/health` through caddy-public -> `200`.
+* **Repo listener defaults now keep the new CA/cert:** `openbao.yaml` defaults to
+  `openbao_tls_disable: false`, listener `10.8.10.3:8200` / cluster
+  `10.8.10.3:8201`, `openbao_tls_cert_src:
+  /root/openbao-seal-backup/tls/openbao-server.crt`, `openbao_tls_key_src:
+  /root/openbao-seal-backup/tls/openbao-server.key`, and `openbao_tls_ca_src:
+  files/services/openbao/config/ca.crt`. `install-server.yaml` now reads those
+  controller-side root-only TLS sources through localhost become, so a future
+  `openbao.yaml` run preserves the new listener certificate and CA instead of
+  reverting to loopback/plaintext or the old CA.
+* **Other listener-CA consumers fixed:** the rootful proxy Caddy instances on
+  the-freezer and likes-it-cold still had
+  `VAULT_ADDR=https://10.8.10.237:8200`; their live
+  `/etc/containers/systemd/proxy/caddy.container` now uses
+  `https://10.8.10.3:8200` and their `openbao-ca.pem` is the new listener CA.
+  Both `caddy.service` units are active and healthy after restart. The chuck
+  proxy Caddy was already on `10.8.10.3` (with `VAULT_SKIP_VERIFY=true`), and
+  caddy-public was already on `10.8.10.3` with
+  `tls_server_name openbao.mesh.homelabb.cc`. All seven OpenBao agents and all
+  four firewalld-rest agents logged `renewed auth token` against the new
+  listener after the rotation.
 * **caddy-public backend target:** live
   `/var/home/core/caddy/caddyfile.d/50-mesh.caddyfile` already uses
   `reverse_proxy https://10.8.10.3:8200` with
@@ -2038,13 +2071,16 @@ sudo openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
   and start it. On a future client-certificate rotation, restart the
   network-tools-mcp container after replacing the files because it builds its
   SSL context at startup.
-* **Remaining owner steps:** (1) restore the listener CA key and reissue the
-  listener cert with `DNS:openbao.mesh.homelabb.cc,IP:10.8.10.3,IP:127.0.0.1`
-  (or approve rotating `homelab-openbao-ca`); (2) decide whether to enable
-  firewalld on the-freezer (currently disabled) and allow its existing services
-  so the daemon can reach D-Bus; (3) deploy network-tools-mcp with the client
-  files above; (4) merge this follow-up PR and review the additive OpenBao
-  objects; (5) move the client key and offline root key to owner custody.
+* **Remaining owner steps:** (1) move `/root/openbao-seal-backup/tls/` (new
+  listener CA key and server key; root-only on dev-world) to owner custody and
+  keep only the public `ca.crt` in the repo; (2) firewalld stays disabled on
+  the-freezer per owner decision, so its firewalld-dbus-rest protected
+  endpoints return 503 until that host enables firewalld and reconciles its
+  zones; (3) deploy network-tools-mcp with the client files and per-host URLs
+  above; (4) merge this follow-up PR (`fix(openbao): rotate listener CA and
+  finish firewalld-rest rollout`) and review the additive OpenBao objects;
+  (5) optionally fix firewalld-rest v0.1.0's port-range parsing if chuck's
+  public zone must be queried.
 * `ansible-lint firewalld-rest.yaml openbao.yaml` (production profile) and
   `ansible-playbook firewalld-rest.yaml --syntax-check` pass with 0 failures.
 

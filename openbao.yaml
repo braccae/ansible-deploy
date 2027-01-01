@@ -6,7 +6,7 @@
 #   openbao_server_enabled           deploy/start the (sealed, uninitialized) server
 #   openbao_seal_enabled             wire the TPM static seal (needs a provisioned key)
 #   openbao_storage_backend          raft (default) or postgresql
-#   openbao_tls_disable              true: loopback-only listener without TLS
+#   openbao_tls_disable              false: TLS listener (play defaults match live)
 #   openbao_agent_enabled            deploy the per-host agent (needs AppRole creds)
 #   openbao_sshd_ca_enabled          stage TrustedUserCAKeys (owner-approved)
 #   openbao_sshd_reload              also reload sshd (flip it live)
@@ -66,17 +66,18 @@
     # or rotate the Podman secret, or leave it unset when the secret already
     # exists on the host.
     # TLS. End-to-end TLS to caddy-public is owner-approved and live on
-    # the-freezer: the listener is on the LAN address with the homelab internal
-    # CA (the public issuer terminates the browser side on caddy-public).
-    # Keep the loopback default for any other host.
-    openbao_tls_disable: true
-    openbao_listen_address: 127.0.0.1:8200
-    openbao_cluster_listen_address: 127.0.0.1:8201
-    openbao_tls_cert_src: ""
-    openbao_tls_key_src: ""
-    # Optional CA certificate for the listener (private CA only). It is also
-    # what the in-container CLI trusts (BAO_CACERT).
-    openbao_tls_ca_src: ""
+    # the-freezer, on its LAN address 10.8.10.3 with the homelab internal
+    # listener CA (the public issuer terminates the browser side on
+    # caddy-public). The listener CA key and server key are root-only files on
+    # the automation host; install-server.yaml reads them via localhost become.
+    openbao_tls_disable: false
+    openbao_listen_address: 10.8.10.3:8200
+    openbao_cluster_listen_address: 10.8.10.3:8201
+    openbao_tls_cert_src: /root/openbao-seal-backup/tls/openbao-server.crt
+    openbao_tls_key_src: /root/openbao-seal-backup/tls/openbao-server.key
+    # The listener CA certificate (public, also committed in the repo). It is
+    # also what the in-container CLI trusts (BAO_CACERT).
+    openbao_tls_ca_src: files/services/openbao/config/ca.crt
     openbao_tls_cert_file: /openbao/config/tls/server.crt
     openbao_tls_key_file: /openbao/config/tls/server.key
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
