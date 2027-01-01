@@ -77,9 +77,35 @@ The directory structure of the project is as follows:
 ```
 
 *   `files/services`: Contains the quadlet files and Ansible tasks for each service.
-*   `inventory`: Contains the Ansible inventory files.
+*   `inventory`: Contains the Ansible inventory topology (`hosts.yml`).
+*   `plugins/vars/openbao_kv.py`: Ansible vars plugin that loads `group_vars/<group>` and `host_vars/<host>` from OpenBao KV v2 (`kv/ansible/group_vars/*` and `kv/ansible/host_vars/*`).
+*   `scripts/migrate_vars_to_openbao.py`: Migration and parity-verification script for moving local YAML `group_vars`/`host_vars` files into OpenBao KV v2 (supports `--dry-run` and `--verify`, never prints secret values, refuses to touch `service_tokens`).
 *   `roles`: Contains the Ansible roles.
 *   `templates`: Contains universal Jinja2 templates that can be reused for multiple services.
+
+## Variables and Secrets (OpenBao KV v2)
+
+Host and group variables are loaded automatically by `plugins/vars/openbao_kv.py`
+(enabled in `ansible.cfg` via `vars_plugins_enabled = host_group_vars,openbao_kv`).
+This preserves standard Ansible precedence (`host_vars` > `group_vars` > `group_vars/all`)
+and nested YAML structures across all playbooks, `ansible-inventory`, and ad-hoc runs.
+
+*   OpenBao paths: `kv/ansible/group_vars/<group>` and `kv/ansible/host_vars/<host>`.
+*   Reserved (untouched): `kv/ansible/service_tokens`.
+*   Auth/config env vars: `BAO_ADDR`/`VAULT_ADDR` (default `https://openbao.mesh.homelabb.cc`),
+    `BAO_TOKEN`/`VAULT_TOKEN` (falls back to `~/.openbao-token`, `~/.vault-token`),
+    `BAO_CACERT`/`VAULT_CACERT`, `OPENBAO_KV_MOUNT` (default `kv`),
+    `OPENBAO_KV_PREFIX` (default `ansible`), `ANSIBLE_OPENBAO_KV_ENABLED` (default `true`),
+    `ANSIBLE_OPENBAO_KV_STRICT` (default `false`; set `true` for live runs that must fail if OpenBao is unreachable).
+
+To migrate local YAML files once authenticated to OpenBao:
+
+```sh
+export BAO_ADDR=https://openbao.mesh.homelabb.cc
+export BAO_TOKEN=<valid-token>
+python3 scripts/migrate_vars_to_openbao.py --source <inventory-dir> --dry-run
+python3 scripts/migrate_vars_to_openbao.py --source <inventory-dir>
+```
 
 ## Templates
 
