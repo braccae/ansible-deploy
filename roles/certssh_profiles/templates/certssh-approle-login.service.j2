@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh certssh OpenBao session via AppRole
+After=network-online.target certssh-agent.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ certssh_profiles_approle_helper_path }}

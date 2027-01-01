@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh certssh OpenBao session via AppRole
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec={{ certssh_profiles_approle_timer_interval }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

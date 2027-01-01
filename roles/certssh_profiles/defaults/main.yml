@@ -41,6 +41,8 @@ certssh_profiles_approle_user: root
 certssh_profiles_approle_group: root
 certssh_profiles_approle_dir: /etc/certssh/approle
 certssh_profiles_approle_helper_path: /usr/local/bin/certssh-approle-login
+certssh_profiles_approle_timer_enabled: false
+certssh_profiles_approle_timer_interval: 45m
 
 # Homelab hosts whose sshd trusts the OpenBao SSH user CA
 # (TrustedUserCAKeys /etc/ssh/openbao_user_ca.pub via OpenBao ssh-client-signer).
