@@ -1,0 +1,303 @@
+---
+- name: Check existing Caveman CLI binary
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_caveman_bin }}"
+  register: caveman_orca_caveman_stat
+
+- name: Check existing Caveman MCP binary
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_mcp_bin }}"
+  register: caveman_orca_mcp_stat
+
+- name: Install Caveman CLI via npx when missing
+  when: >-
+    (caveman_orca_force_install | bool) or
+    (not caveman_orca_caveman_stat.stat.exists) or
+    (not caveman_orca_mcp_stat.stat.exists)
+  ansible.builtin.command:
+    argv:
+      - npx
+      - --yes
+      - "{{ caveman_orca_npm_package }}"
+  register: caveman_orca_install_result
+  changed_when: caveman_orca_install_result.rc == 0
+
+- name: Re-check Caveman CLI binary path
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_caveman_bin }}"
+  register: caveman_orca_caveman_stat_post
+
+- name: Re-check Caveman MCP binary path
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_mcp_bin }}"
+  register: caveman_orca_mcp_stat_post
+
+- name: Verify concrete Caveman binary paths exist
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - caveman_orca_caveman_stat_post.stat.exists
+      - caveman_orca_caveman_stat_post.stat.executable
+      - caveman_orca_mcp_stat_post.stat.exists
+      - caveman_orca_mcp_stat_post.stat.executable
+    fail_msg: >-
+      Expected executable Caveman binaries at {{ caveman_orca_caveman_bin }}
+      and {{ caveman_orca_mcp_bin }}.
+
+- name: Set resolved Caveman binary paths
+  ansible.builtin.set_fact:
+    caveman_orca_resolved_caveman_bin: "{{ caveman_orca_caveman_bin }}"
+    caveman_orca_resolved_mcp_bin: "{{ caveman_orca_mcp_bin }}"
+
+- name: Ensure Gemini config directory exists
+  ansible.builtin.file:
+    path: "{{ caveman_orca_gemini_hooks_path | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: Check existing Gemini/Antigravity hooks.json
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_gemini_hooks_path }}"
+  register: caveman_orca_hooks_stat
+
+- name: Read existing Gemini/Antigravity hooks.json
+  when: caveman_orca_hooks_stat.stat.exists
+  ansible.builtin.slurp:
+    src: "{{ caveman_orca_gemini_hooks_path }}"
+  register: caveman_orca_hooks_slurp
+
+- name: Validate existing Gemini/Antigravity hooks.json is valid JSON object
+  when: caveman_orca_hooks_stat.stat.exists
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, sys
+        data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise SystemExit("hooks.json top-level value must be a JSON object")
+      - "{{ caveman_orca_gemini_hooks_path }}"
+  check_mode: false
+  changed_when: false
+
+- name: Parse existing Gemini/Antigravity hooks.json and snapshot orca-status
+  ansible.builtin.set_fact:
+    caveman_orca_hooks_before: >-
+      {{
+        (caveman_orca_hooks_slurp.content | b64decode | from_json)
+        if caveman_orca_hooks_stat.stat.exists
+        else {}
+      }}
+    caveman_orca_hooks_had_orca_status: >-
+      {{
+        caveman_orca_hooks_stat.stat.exists and
+        ('orca-status' in (caveman_orca_hooks_slurp.content | b64decode | from_json))
+      }}
+    caveman_orca_orca_status_before_json: >-
+      {{
+        ((caveman_orca_hooks_slurp.content | b64decode | from_json)['orca-status']
+         | to_nice_json(indent=2, sort_keys=False))
+        if (caveman_orca_hooks_stat.stat.exists and
+            ('orca-status' in (caveman_orca_hooks_slurp.content | b64decode | from_json)))
+        else ''
+      }}
+
+- name: Build desired Caveman sibling hook bundle JSON
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, sys
+        caveman_bin = sys.argv[1]
+        timeout = int(sys.argv[2])
+        bundle = {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{caveman_bin} shrink-hook",
+                            "timeout": timeout,
+                        }
+                    ],
+                }
+            ]
+        }
+        print(json.dumps(bundle))
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - "{{ caveman_orca_hook_timeout }}"
+  register: caveman_orca_hooks_bundle_raw
+  check_mode: false
+  changed_when: false
+
+- name: Set desired Caveman sibling hook bundle fact
+  ansible.builtin.set_fact:
+    caveman_orca_hooks_bundle: "{{ caveman_orca_hooks_bundle_raw.stdout | from_json }}"
+
+- name: Render merged hooks.json preserving all other keys
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import base64, json, os, sys
+        path = sys.argv[1]
+        caveman_bin = sys.argv[2]
+        timeout = int(sys.argv[3])
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise SystemExit("hooks.json top-level value must be a JSON object")
+        else:
+            data = {}
+        data["caveman"] = {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{caveman_bin} shrink-hook",
+                            "timeout": timeout,
+                        }
+                    ],
+                }
+            ]
+        }
+        rendered = json.dumps(data, indent=2) + "\n"
+        print(base64.b64encode(rendered.encode("utf-8")).decode("ascii"))
+      - "{{ caveman_orca_gemini_hooks_path }}"
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - "{{ caveman_orca_hook_timeout }}"
+  register: caveman_orca_hooks_rendered
+  check_mode: false
+  changed_when: false
+
+- name: Merge sibling caveman bundle into hooks.json preserving all other keys
+  vars:
+    caveman_orca_json_b64: "{{ caveman_orca_hooks_rendered.stdout }}"
+  ansible.builtin.template:
+    src: json_raw.j2
+    dest: "{{ caveman_orca_gemini_hooks_path }}"
+    mode: "{{ caveman_orca_gemini_hooks_mode }}"
+    backup: true
+  register: caveman_orca_hooks_write
+
+- name: Ensure Caveman config directory exists
+  ansible.builtin.file:
+    path: "{{ caveman_orca_config_path | dirname }}"
+    state: directory
+    mode: "{{ caveman_orca_config_dir_mode }}"
+
+- name: Check existing Caveman config.json
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_config_path }}"
+  register: caveman_orca_config_stat
+
+- name: Read existing Caveman config.json
+  when: caveman_orca_config_stat.stat.exists
+  ansible.builtin.slurp:
+    src: "{{ caveman_orca_config_path }}"
+  register: caveman_orca_config_slurp
+
+- name: Validate existing Caveman config.json is valid JSON object
+  when: caveman_orca_config_stat.stat.exists
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, sys
+        data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise SystemExit("config.json top-level value must be a JSON object")
+      - "{{ caveman_orca_config_path }}"
+  check_mode: false
+  changed_when: false
+
+- name: Render merged Caveman config.json preserving existing keys
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import base64, json, os, sys
+        path = sys.argv[1]
+        default_mode = sys.argv[2]
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise SystemExit("config.json top-level value must be a JSON object")
+        else:
+            data = {}
+        data["defaultMode"] = default_mode
+        rendered = json.dumps(data, indent=2) + "\n"
+        print(base64.b64encode(rendered.encode("utf-8")).decode("ascii"))
+      - "{{ caveman_orca_config_path }}"
+      - "{{ caveman_orca_default_mode }}"
+  register: caveman_orca_config_rendered
+  check_mode: false
+  changed_when: false
+
+- name: Merge defaultMode into Caveman config.json preserving existing keys
+  vars:
+    caveman_orca_json_b64: "{{ caveman_orca_config_rendered.stdout }}"
+  ansible.builtin.template:
+    src: json_raw.j2
+    dest: "{{ caveman_orca_config_path }}"
+    mode: "{{ caveman_orca_config_mode }}"
+    backup: true
+
+- name: Run optional caveman hooks install gemini
+  when: caveman_orca_run_hooks_install_gemini | bool
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - hooks
+      - install
+      - gemini
+  register: caveman_orca_hooks_install_result
+  changed_when: >-
+    'already' not in (caveman_orca_hooks_install_result.stdout | lower)
+
+- name: Run optional caveman mcp install
+  when: caveman_orca_run_mcp_install | bool
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - mcp
+      - install
+  register: caveman_orca_mcp_install_result
+  changed_when: >-
+    'already' not in (caveman_orca_mcp_install_result.stdout | lower)
+
+- name: Run optional caveman enable --detected
+  when: caveman_orca_run_enable_detected | bool
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - enable
+      - --detected
+  register: caveman_orca_enable_detected_result
+  changed_when: >-
+    'already' not in (caveman_orca_enable_detected_result.stdout | lower)
+
+- name: Register Caveman MCP for all Orca bots
+  when: caveman_orca_manage_orca_bots | bool
+  ansible.builtin.include_tasks: orca_bots.yml
+
+- name: Display Orca GUI prerequisite notice
+  ansible.builtin.debug:
+    msg: >-
+      Orca GUI prerequisite: For each bot in Orca, ensure
+      "Bot settings > Tools > Your MCP servers: ON" is enabled so bots load
+      registered Caveman MCP tools by default.
+
+- name: Run Caveman and hooks verification tasks
+  when: caveman_orca_verify | bool
+  ansible.builtin.include_tasks: verify.yml

@@ -1,0 +1,95 @@
+---
+- name: Check Orca CLI binary path
+  ansible.builtin.stat:
+    path: "{{ caveman_orca_orca_bin }}"
+  register: caveman_orca_orca_stat
+
+- name: Locate Orca CLI on PATH when default path is absent
+  when: not caveman_orca_orca_stat.stat.exists
+  ansible.builtin.command:
+    argv:
+      - which
+      - orca
+  register: caveman_orca_orca_which
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Resolve Orca CLI binary path
+  ansible.builtin.set_fact:
+    caveman_orca_resolved_orca_bin: >-
+      {{
+        caveman_orca_orca_bin
+        if caveman_orca_orca_stat.stat.exists
+        else (caveman_orca_orca_which.stdout | default('') | trim)
+      }}
+
+- name: Enumerate Orca bots dynamically
+  when: caveman_orca_resolved_orca_bin | length > 0
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_orca_bin }}"
+      - bot
+      - list
+      - --json
+  register: caveman_orca_bot_list_raw
+  check_mode: false
+  changed_when: false
+
+- name: Extract Orca bot names
+  ansible.builtin.set_fact:
+    caveman_orca_bot_names: >-
+      {{
+        ((caveman_orca_bot_list_raw.stdout | from_json).result.bots | default([]))
+        | map(attribute='name')
+        | list
+        if (caveman_orca_resolved_orca_bin | length > 0)
+        else []
+      }}
+
+- name: Warn when Orca CLI is unavailable
+  when: caveman_orca_resolved_orca_bin | length == 0
+  ansible.builtin.debug:
+    msg: >-
+      Orca CLI not found at {{ caveman_orca_orca_bin }} or on PATH;
+      skipping per-bot MCP registration.
+
+- name: Inspect registered MCP tools for each Orca bot
+  when: caveman_orca_bot_names | length > 0
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_orca_bin }}"
+      - bot
+      - tools
+      - --bot
+      - "{{ item }}"
+      - --json
+  loop: "{{ caveman_orca_bot_names }}"
+  register: caveman_orca_bot_tools_raw
+  check_mode: false
+  changed_when: false
+
+- name: Register Caveman MCP server for bots missing it
+  when: >-
+    (caveman_orca_bot_tools_raw.results | default([])) | length > 0 and
+    (
+      ((item.stdout | from_json).result.own | default([]))
+      | selectattr('name', 'equalto', caveman_orca_mcp_name)
+      | list
+      | length == 0
+    )
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_orca_bin }}"
+      - bot
+      - tools
+      - add
+      - "{{ caveman_orca_resolved_mcp_bin }}"
+      - --name
+      - "{{ caveman_orca_mcp_name }}"
+      - --bot
+      - "{{ item.item }}"
+  loop: "{{ caveman_orca_bot_tools_raw.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true

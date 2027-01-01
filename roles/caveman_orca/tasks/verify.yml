@@ -1,0 +1,79 @@
+---
+- name: Run caveman status verification
+  when: caveman_orca_caveman_stat_post.stat.exists
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - status
+  register: caveman_orca_status_check
+  check_mode: false
+  changed_when: false
+  failed_when: caveman_orca_status_check.rc != 0
+
+- name: Report caveman status summary
+  when: caveman_orca_status_check is not skipped
+  ansible.builtin.debug:
+    var: caveman_orca_status_check.stdout_lines
+
+- name: Test caveman shrink-hook with run_shell_command payload
+  when: caveman_orca_caveman_stat_post.stat.exists
+  ansible.builtin.command:
+    argv:
+      - "{{ caveman_orca_resolved_caveman_bin }}"
+      - shrink-hook
+    stdin: '{"tool_name":"run_shell_command","tool_input":{"command":"git status"}}'
+  register: caveman_orca_shrink_hook_test
+  check_mode: false
+  changed_when: false
+  failed_when: caveman_orca_shrink_hook_test.rc != 0
+
+- name: Assert shrink-hook emits valid rewritten JSON command
+  when: caveman_orca_shrink_hook_test is not skipped
+  ansible.builtin.assert:
+    that:
+      - (caveman_orca_shrink_hook_test.stdout | from_json).hookSpecificOutput.tool_input.command is defined
+      - "'shrink' in (caveman_orca_shrink_hook_test.stdout | from_json).hookSpecificOutput.tool_input.command"
+    fail_msg: >-
+      caveman shrink-hook did not return the expected rewritten tool_input JSON:
+      {{ caveman_orca_shrink_hook_test.stdout }}
+
+- name: Validate Gemini/Antigravity hooks.json post-apply
+  when: not ansible_check_mode
+  ansible.builtin.slurp:
+    src: "{{ caveman_orca_gemini_hooks_path }}"
+  register: caveman_orca_hooks_after_slurp
+
+- name: Assert hooks.json is valid JSON with caveman bundle and unchanged orca-status
+  when: not ansible_check_mode
+  vars:
+    caveman_orca_hooks_after: "{{ caveman_orca_hooks_after_slurp.content | b64decode | from_json }}"
+    caveman_orca_orca_status_after_json: >-
+      {{
+        (caveman_orca_hooks_after['orca-status'] | to_nice_json(indent=2, sort_keys=False))
+        if ('orca-status' in caveman_orca_hooks_after)
+        else ''
+      }}
+  ansible.builtin.assert:
+    that:
+      - "'caveman' in caveman_orca_hooks_after"
+      - caveman_orca_hooks_after.caveman == caveman_orca_hooks_bundle
+      - (not caveman_orca_hooks_had_orca_status) or ('orca-status' in caveman_orca_hooks_after)
+      - (not caveman_orca_hooks_had_orca_status) or (caveman_orca_orca_status_after_json == caveman_orca_orca_status_before_json)
+    fail_msg: >-
+      hooks.json verification failed: caveman bundle mismatch or orca-status
+      was modified unexpectedly.
+
+- name: Validate Caveman config.json post-apply
+  when: not ansible_check_mode
+  ansible.builtin.slurp:
+    src: "{{ caveman_orca_config_path }}"
+  register: caveman_orca_config_after_slurp
+
+- name: Assert Caveman config.json contains defaultMode
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - (caveman_orca_config_after_slurp.content | b64decode | from_json).defaultMode == caveman_orca_default_mode
+    fail_msg: >-
+      Expected {{ caveman_orca_config_path }} to set
+      defaultMode={{ caveman_orca_default_mode }}.

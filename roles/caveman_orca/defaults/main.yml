@@ -1,0 +1,35 @@
+---
+# Caveman CLI / MCP installation
+caveman_orca_npm_package: "@caveman-ai/cli@latest"
+caveman_orca_force_install: false
+caveman_orca_home: "{{ ansible_facts['user_dir'] }}"
+caveman_orca_caveman_bin: "{{ caveman_orca_home }}/.caveman/cli/bin/caveman"
+caveman_orca_mcp_bin: "{{ caveman_orca_home }}/.caveman/bin/caveman-mcp"
+caveman_orca_orca_bin: "{{ caveman_orca_home }}/.orca/cli/bin/orca"
+
+# Gemini / Antigravity hook configuration (Orca's Antigravity hook surface).
+# Only the top-level "caveman" sibling bundle is managed; "orca-status" and
+# all other keys are preserved verbatim.
+caveman_orca_gemini_hooks_path: "{{ caveman_orca_home }}/.gemini/config/hooks.json"
+caveman_orca_gemini_hooks_mode: "0644"
+caveman_orca_hook_timeout: 10
+
+# Caveman user configuration (~/.config/caveman/config.json).
+caveman_orca_config_path: "{{ caveman_orca_home }}/.config/caveman/config.json"
+caveman_orca_config_dir_mode: "0700"
+caveman_orca_config_mode: "0600"
+caveman_orca_default_mode: "caveman"
+
+# Orca bot MCP registration.
+caveman_orca_manage_orca_bots: true
+caveman_orca_mcp_name: "caveman"
+
+# Optional upstream Caveman CLI auto-wiring commands.
+# Disabled by default because Antigravity/Orca uses ~/.gemini/config/hooks.json
+# which this role merges directly without duplicating or overwriting hooks.
+caveman_orca_run_hooks_install_gemini: false
+caveman_orca_run_mcp_install: false
+caveman_orca_run_enable_detected: false
+
+# Verification tasks.
+caveman_orca_verify: true
