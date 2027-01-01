@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Authenticate certssh via OpenBao AppRole.
+#
+# certssh v0.9.0 supports only `oidc` and `token` login methods natively.
+# This helper reads role-id and secret-id from 0600 files, exchanges them
+# at auth/{{ certssh_profiles_approle_mount }}/login for a short-lived
+# token scoped to SSH user cert signing, and passes it via BAO_TOKEN so
+# neither the secret_id nor the token is printed or exposed in argv.
+set -euo pipefail
+
+APPROLE_DIR="{{ certssh_profiles_approle_dir }}"
+ROLE_ID_FILE="${APPROLE_DIR}/role-id"
+SECRET_ID_FILE="${APPROLE_DIR}/secret-id"
+OPENBAO_ADDR="{{ certssh_profiles_openbao_address }}"
+APPROLE_MOUNT="{{ certssh_profiles_approle_mount }}"
+CONTEXT_NAME="{{ certssh_profiles_context_name }}"
+CERTSSH_BIN="{{ certssh_profiles_binary_path }}"
+
+for f in "${ROLE_ID_FILE}" "${SECRET_ID_FILE}"; do
+  if [[ ! -s "${f}" ]]; then
+    echo "ERROR: Missing or empty AppRole credential file: ${f}" >&2
+    exit 1
+  fi
+  mode="$(stat -c '%a' "${f}")"
+  if [[ "${mode}" != "600" && "${mode}" != "400" ]]; then
+    echo "ERROR: Insecure permissions (${mode}) on ${f}; expected 600 or 400" >&2
+    exit 1
+  fi
+done
+
+payload="$(jq -n \
+  --rawfile role_id "${ROLE_ID_FILE}" \
+  --rawfile secret_id "${SECRET_ID_FILE}" \
+  '{role_id: ($role_id | gsub("\\s+$"; "")), secret_id: ($secret_id | gsub("\\s+$"; ""))}')"
+
+response="$(printf '%s' "${payload}" | curl -fsS \
+  -H 'Content-Type: application/json' \
+  -X POST \
+  --data-binary @- \
+  "${OPENBAO_ADDR}/v1/auth/${APPROLE_MOUNT}/login")"
+unset payload
+
+client_token="$(printf '%s' "${response}" | jq -r '.auth.client_token // empty')"
+unset response
+if [[ -z "${client_token}" ]]; then
+  echo "ERROR: OpenBao AppRole login returned no client_token" >&2
+  exit 1
+fi
+
+export BAO_TOKEN="${client_token}"
+unset client_token
+exec "${CERTSSH_BIN}" login -context "${CONTEXT_NAME}" -method token -no-trust

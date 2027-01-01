@@ -24,6 +24,25 @@
     group: "{{ certssh_profiles_group }}"
     mode: "{{ certssh_profiles_mode }}"
 
+- name: Configure certssh AppRole login helper
+  when: certssh_profiles_approle_enabled | bool
+  block:
+    - name: Ensure certssh AppRole credential directory exists
+      ansible.builtin.file:
+        path: "{{ certssh_profiles_approle_dir }}"
+        state: directory
+        owner: "{{ certssh_profiles_approle_user }}"
+        group: "{{ certssh_profiles_approle_group }}"
+        mode: "0700"
+
+    - name: Deploy certssh AppRole login helper script
+      ansible.builtin.template:
+        src: certssh-approle-login.sh.j2
+        dest: "{{ certssh_profiles_approle_helper_path }}"
+        owner: root
+        group: root
+        mode: "0755"
+
 - name: Install certssh binary on non-bootc workstations
   when: certssh_profiles_install_binary | bool
   block:

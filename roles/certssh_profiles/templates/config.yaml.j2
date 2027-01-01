@@ -6,8 +6,10 @@ contexts:
     address: {{ certssh_profiles_openbao_address }}
     login:
       human:
-        method: oidc
+        method: {{ certssh_profiles_login_method }}
+{% if certssh_profiles_login_method == 'oidc' %}
         mount: {{ certssh_profiles_oidc_mount }}
+{% endif %}
     ca:
       user: {{ certssh_profiles_ssh_user_ca_mount }}
       host: "{{ certssh_profiles_ssh_host_ca_mount }}"
