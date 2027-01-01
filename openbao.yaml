@@ -531,11 +531,11 @@
     # hosts (ping; detected by /run/ostree-booted). Bootc hosts get it at
     # runtime from KV through the in-image agent and certificate installer.
     openbao_pki_install_trust_anchor: true
-    # Every host talks to the same TLS listener. On the server host that is its
-    # own address; other hosts use the direct LAN address with the CA
-    # certificate (the caddy-public hostname is an option once that ingress is
-    # reachable).
-    openbao_agent_address: "https://10.8.10.237:8200"
+    # Every host talks to the same TLS listener. The-freezer's LAN address is
+    # 10.8.10.3; the listener certificate's DNS SAN is openbao.mesh.homelabb.cc,
+    # so set tls_server_name when connecting by IP.
+    openbao_agent_address: "https://10.8.10.3:8200"
+    openbao_agent_tls_server_name: "openbao.mesh.homelabb.cc"
     # The live listener uses the homelab internal CA; the public cert is in the
     # repo and is not a secret. Keep these defaults so a re-run does not render
     # an agent that cannot verify the listener TLS certificate.

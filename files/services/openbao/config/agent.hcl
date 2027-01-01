@@ -26,6 +26,9 @@ vault {
 {% if openbao_agent_ca_cert is defined and openbao_agent_ca_cert %}
   ca_cert = "{{ openbao_agent_ca_cert }}"
 {% endif %}
+{% if openbao_agent_tls_server_name is defined and openbao_agent_tls_server_name %}
+  tls_server_name = "{{ openbao_agent_tls_server_name }}"
+{% endif %}
 
   retry {
     num_retries = 12

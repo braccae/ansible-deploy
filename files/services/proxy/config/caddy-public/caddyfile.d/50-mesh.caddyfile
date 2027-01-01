@@ -128,23 +128,25 @@ webtop.homelabb.cc {
 # answers publicly, then set openbao_ingress_enabled=true for the caddy-public
 # play (and openbao_tls_disable=false on the OpenBao server).
 {% if openbao_ingress_enabled | default(false) | bool %}
-openbao.mesh.homelabb.cc {
+openbao.mesh.homelabb.cc, openbao.homelabb.cc {
 	import mesh_tls
-	reverse_proxy {{ openbao_backend_url | default('https://10.8.10.237:8200') }} {
+	reverse_proxy {{ openbao_backend_url | default('https://10.8.10.3:8200') }} {
 {% if openbao_backend_tls_ca | default('') | length > 0 %}
 		transport http {
 			tls_trusted_ca_certs {{ openbao_backend_tls_ca }}
+			tls_server_name {{ openbao_backend_server_name | default('openbao.mesh.homelabb.cc') }}
 		}
 {% endif %}
 	}
 }
 {% else %}
-# openbao.mesh.homelabb.cc {
+# openbao.mesh.homelabb.cc, openbao.homelabb.cc {
 # 	import mesh_tls
-# 	reverse_proxy https://10.8.10.237:8200 {
+# 	reverse_proxy https://10.8.10.3:8200 {
 # 		transport http {
 # 			# Only needed when OpenBao uses a private CA:
 # 			tls_trusted_ca_certs /etc/caddy/openbao-ca.pem
+# 			tls_server_name openbao.mesh.homelabb.cc
 # 		}
 # 	}
 # }

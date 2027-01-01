@@ -9,9 +9,16 @@
 #     image lacks the helper
 #   * converges the units and verifies cert SANs, key ownership/mode and unit
 #     enablement/active state
-- name: Set the firewalld-rest PKI role for this host
+- name: Resolve the firewalld-rest PKI role and listen port for this host
   ansible.builtin.set_fact:
     openbao_firewalld_host_role: "{{ openbao_firewalld_pki_role_prefix }}{{ inventory_hostname }}"
+    openbao_firewalld_rest_port: >-
+      {{ hostvars[inventory_hostname]['openbao_firewalld_rest_listen_port'] |
+         default(openbao_firewalld_rest_default_port) }}
+    openbao_firewalld_rest_protected_ports: >-
+      {{ (['22/tcp', '8443/tcp',
+           (hostvars[inventory_hostname]['openbao_firewalld_rest_listen_port'] |
+            default(openbao_firewalld_rest_default_port)) ~ '/tcp'] | unique) | join(',') }}
 
 - name: Resolve the firewalld-rest AppRole enrollment for this host
   ansible.builtin.set_fact:
@@ -462,6 +469,47 @@
   when: openbao_firewalld_rest_needs_enroll | bool
 
 # --- Converge and verify ------------------------------------------------
+- name: Ensure the firewalld-rest systemd drop-in directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_dropin_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: (openbao_firewalld_rest_port | int) != 8443
+
+- name: Install the firewalld-rest systemd listen-port override
+  ansible.builtin.template:
+    src: files/services/openbao/config/templates/firewalld-dbus-rest-port-override.conf.j2
+    dest: "{{ openbao_firewalld_rest_dropin_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: (openbao_firewalld_rest_port | int) != 8443
+  register: openbao_firewalld_rest_port_override
+
+- name: Remove the firewalld-rest systemd listen-port override for the default port
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_dropin_file }}"
+    state: absent
+  when: (openbao_firewalld_rest_port | int) == 8443
+  register: openbao_firewalld_rest_port_override_removed
+
+- name: Remember whether the firewalld-rest listen-port override changed
+  ansible.builtin.set_fact:
+    openbao_firewalld_rest_port_override_changed: >-
+      {{ ((openbao_firewalld_rest_port_override is defined) and
+          (openbao_firewalld_rest_port_override is changed)) or
+         ((openbao_firewalld_rest_port_override_removed is defined) and
+          (openbao_firewalld_rest_port_override_removed is changed)) }}
+
+- name: Reload systemd after the firewalld-rest listen-port override changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - openbao_firewalld_rest_port_override_changed | bool
+    - not ansible_check_mode
+
 - name: Reload systemd after fallback firewalld-rest files changed
   ansible.builtin.systemd_service:
     daemon_reload: true
@@ -516,8 +564,33 @@
   ansible.builtin.systemd_service:
     name: firewalld-dbus-rest.service
     enabled: true
-    state: started
+    state: >-
+      {{ 'restarted'
+         if (((not (openbao_firewalld_rest_helper_exists | bool)) and
+              (openbao_firewalld_rest_needs_enroll | bool)) or
+             (openbao_firewalld_rest_port_override_changed | bool))
+         else 'started' }}
   when: not ansible_check_mode
+
+- name: Check whether the target host firewalld is running
+  ansible.builtin.command:
+    argv: [systemctl, is-active, firewalld.service]
+  register: openbao_firewalld_target_firewalld_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allow the network-tools-mcp host to reach the firewalld-rest API
+  ansible.posix.firewalld:
+    zone: "{{ openbao_firewalld_rest_firewall_zone }}"
+    rich_rule: >-
+      rule family="ipv4" source address="{{ item }}/32" port port="{{ openbao_firewalld_rest_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    offline: true
+    state: enabled
+  loop: "{{ openbao_firewalld_mcp_source_addresses }}"
+  when: openbao_firewalld_rest_firewall_configure | bool
 
 - name: Stat the installed firewalld-rest certificate and key
   ansible.builtin.stat:
