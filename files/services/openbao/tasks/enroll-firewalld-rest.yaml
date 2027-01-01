@@ -117,6 +117,19 @@
       PR #101 before enrolling the service instance.
     quiet: true
 
+- name: Ensure the shared OpenBao agent config root is traversable by per-service agents
+  # alma-bootc installs /etc/openbao-agent as 0750 root:openbao-agent-host, so
+  # the openbao-agent-firewalld-rest user cannot traverse it to read its own
+  # /etc/openbao-agent/firewalld-rest/agent.hcl. Keep the parent root-owned
+  # and traversable; the host and service instance directories remain 0750.
+  ansible.builtin.file:
+    path: "{{ openbao_firewalld_rest_config_dir | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  register: openbao_firewalld_rest_config_root
+
 - name: Check the final firewalld-rest AppRole credential files
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -463,8 +476,9 @@
     enabled: true
     state: >-
       {{ 'restarted'
-         if ((not (openbao_firewalld_rest_helper_exists | bool)) and
-             (openbao_firewalld_rest_needs_enroll | bool))
+         if (((not (openbao_firewalld_rest_helper_exists | bool)) and
+              (openbao_firewalld_rest_needs_enroll | bool)) or
+             (openbao_firewalld_rest_config_root is changed))
          else 'started' }}
   when: not ansible_check_mode
 

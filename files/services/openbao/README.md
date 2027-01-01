@@ -1815,11 +1815,21 @@ or logged.
    byte-identical `agent.hcl`/`install.conf` from
    `config/templates/firewalld-rest-{agent.hcl,install.conf}.j2` when
    `openbao_firewalld_rest_allow_fallback=true` and the unit exists).
+   It also ensures `/etc/openbao-agent` is `0755 root:root`: the alma-bootc
+   host enrollment left it `0750 root:openbao-agent-host`, which denied the
+   `openbao-agent-firewalld-rest` user traversal of
+   `/etc/openbao-agent/firewalld-rest/agent.hcl` (contract mismatch reported
+   upstream; the host and service instance subdirectories stay `0750`).
 3. Writes the firewalld-rest AppRole credentials only when newly minted or
    rotated, then invokes the image helper with the address, bootstrap CA,
    `pki-service` mount and this host's `firewalld-rest-<host>` role. An
    enrollment digest at `/etc/openbao-agent/firewalld-rest/.ansible-enrollment`
    keeps re-runs at `changed=0` unless the address/mount/role/identity/CA changes.
+   The defaults use the direct TLS listener `https://10.8.10.3:8200` with
+   `--server-name openbao.mesh.homelabb.cc` (the listener certificate's DNS
+   SAN; the-freezer's LAN address moved from `10.8.10.237` to `10.8.10.3`)
+   and the homelab listener CA `files/services/openbao/config/ca.crt` as the
+   bootstrap CA.
 4. Starts the agent and certificate watcher, waits for the first staged
    certificate, starts `openbao-cert-install@firewalld-rest.service`, starts
    `firewalld-dbus-rest.service`, and asserts:
@@ -1923,32 +1933,80 @@ sudo openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
   the same protected endpoint with the issued `network-tools-mcp` client
   cert/key -> `200 {"zone":"public","ports":[]}`; the installed cert was
   `root:fwrest 0644`, key `root:fwrest 0640`.
-* The real bootc hosts still run pre-PR #101 images (no
-  `/usr/sbin/openbao-enroll-firewalld-rest`,
-  `/usr/local/bin/firewalld-dbus-rest` or
-  `firewalld-dbus-rest.service`), so live host enrollment is intentionally
-  not applied yet. `--check --limit larry` passed the host-enrollment
-  preconditions (root anchor and identity valid) and stopped at the explicit
-  assert:
-
-```
-TASK [Check the alma-bootc firewalld-rest image files] *************************
-ok: [larry] => (item=/usr/sbin/openbao-enroll-firewalld-rest) => {... "stat": {"exists": false}}
-ok: [larry] => (item=/usr/lib/systemd/system/firewalld-dbus-rest.service) => {... "stat": {"exists": false}}
-TASK [Require the alma-bootc firewalld-rest image contract] ********************
-fatal: [larry]: FAILED! => {"assertion": "openbao_firewalld_rest_helper_exists | bool or (openbao_firewalld_rest_allow_fallback | bool and openbao_firewalld_rest_unit_exists | bool)", "changed": false, "evaluated_to": false, "msg": "larry does not have the alma-bootc firewalld-rest image files yet (helper /usr/sbin/openbao-enroll-firewalld-rest and/or firewalld-dbus-rest.service); update to an alma-bootc image that includes PR #101 before enrolling the service instance."}
-```
-
-* Remaining owner steps: (1) upgrade/reboot the four bootc hosts onto the
-  alma-bootc image containing PR #101 (owned by the alma-bootc landing work);
-  (2) run `firewalld-rest.yaml` against the fleet so each host receives its
-  AppRole credentials and certificate; (3) deploy/update `network-tools-mcp`
-  with the host list and copy the three files from
-  `/root/openbao-seal-backup/firewalld-rest-client/` to its certs directory;
-  (4) review/approve the additive OpenBao policies, AppRoles and client role
-  created by this rollout; (5) move the client key and
-  `/root/openbao-seal-backup/pki/root-ca.key` to owner-controlled custody as
-  with the seal key.
+* **Live rollout on the bootc fleet (2026-12-31):** the four bootc hosts were
+  upgraded to alma-bootc images carrying PR #101. The play was run against
+  `the-freezer`, `likes-it-cold`, `larry` and `chuck` (chuck's SSH host key
+  was verified: the ED25519 fingerprint in `known_hosts` matches the live key
+  and a strict-host-key Ansible ping succeeded). All four hosts now have:
+  * `openbao-agent@firewalld-rest.service` active and enabled, with
+    `/var/lib/openbao/firewalld-rest/{role-id,secret-id}` and
+    `/etc/openbao-agent/firewalld-rest/agent.hcl` `root:openbao-agent-firewalld-rest 0640`;
+  * `openbao-cert-install@firewalld-rest.path` active and enabled;
+  * `/etc/pki/tls/certs/firewalld-rest.crt` issued by
+    `CN=homelab-openbao-service-intermediate-ca` and valid to 2027-01-07,
+    `root:fwrest 0644`, with the host identity's DNS and IP SANs, and
+    `/etc/pki/tls/private/firewalld-rest.key` `root:fwrest 0640`;
+  * `openssl verify -CAfile /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
+    -untrusted /var/lib/openbao/firewalld-rest/staging/ca-chain.pem
+    /etc/pki/tls/certs/firewalld-rest.crt` -> `OK` and matching key.
+* **Live daemon mTLS verified on `larry` and `likes-it-cold`:** both have
+  `firewalld-dbus-rest.service` active and enabled. Through a local SSH
+  forward to the host daemon (avoiding the not-yet-open firewall ingress):
+  `/v1/health` without a client cert -> `200 {"status":"ok"}`;
+  `/v1/zones/public/ports` without a client cert -> `401 {"error":{"code":"unauthorized","message":"client certificate required"},...}`;
+  the same protected endpoint with
+  `/root/openbao-seal-backup/firewalld-rest-client/{fwrest-client.crt,fwrest-client.key}`
+  -> `200 {"zone":"public","ports":[]}` on larry and
+  `200 {"zone":"public","ports":[{"port":443,"protocol":"tcp"}]}` on
+  likes-it-cold.
+* **Blocked on `the-freezer` and `chuck`:** their certificates and agents are
+  enrolled and active, but port `8443` is already occupied by an unrelated
+  service, so `firewalld-dbus-rest.service` cannot bind:
+  * `the-freezer`: rootless user `apps` Crafty pod (`crafty.pod-infra` /
+    `systemd-crafty`) via `pasta.avx2` maps `0.0.0.0:8443->8443/tcp`;
+  * `chuck`: rootless user `proxy` runs Caddy (`caddy run --config
+    /etc/caddy/prod.Caddyfile`) listening on `*:8443`.
+  To avoid an endless `Restart=on-failure` loop on those two hosts (the unit
+  was failing every 2s while the conflicting service keeps the port), the
+  play's rollout left `firewalld-dbus-rest.service` stopped and disabled there
+  after issuing and installing their certificates. Resolving the port conflict
+  (move Crafty / Caddy off 8443 or approve a non-8443 port drop-in and update
+  the MCP host URLs/firewall) is an owner decision; after that, re-running
+  `firewalld-rest.yaml` re-enables and starts the daemon.
+* **Firewall ingress:** on `larry` and `likes-it-cold` the public zone does
+  not allow `8443/tcp`; a direct connection from dev-world to `:8443` is
+  refused. Before `network-tools-mcp` can reach them, firewalld must allow
+  `8443/tcp` from the MCP host (or a dedicated mesh zone with an accept rule
+  for that source). `the-freezer` has firewalld inactive and `chuck` does not
+  allow 8443 either. This playbook deliberately does not change firewall rules.
+* **Additional pre-existing fleet drift observed (not changed here):**
+  the-freezer's LAN address is now `10.8.10.3` (the listener binds
+  `10.8.10.3:8200` and the container CLI uses `https://10.8.10.3:8200`),
+  while the listener certificate still carries `IP:10.8.10.237` (and the
+  `openbao.mesh.homelabb.cc` DNS SAN). The new firewalld-rest agent therefore
+  uses `https://10.8.10.3:8200` with `--server-name openbao.mesh.homelabb.cc`.
+  The existing host agents' `/etc/openbao-agent/host/agent.hcl` on larry,
+  likes-it-cold and chuck still points at `https://10.8.10.237:8200` and
+  their journals show `no route to host`; that is separate from the
+  firewalld-rest service and was left untouched.
+* **network-tools-mcp client files:** no Ansible- or repo-managed deployment
+  step for network-tools-mcp exists in this repository, and
+  `/etc/network-tools-mcp` is absent on the checked bootc hosts and dev-world
+  (the service is not deployed). Its remaining consumer step is to copy
+  `fwrest-ca.crt`, `fwrest-client.crt` and `fwrest-client.key` from
+  `/root/openbao-seal-backup/firewalld-rest-client/` to
+  `/etc/network-tools-mcp/certs/` on the host that will run it, point
+  `firewalld-hosts.yaml` at the host URLs and `/run/secrets/fwrest-*`, unmute
+  the three `Volume=` lines in `deploy/quadlet/network-tools-mcp.container`,
+  and start it. On a future rotation, restart the network-tools-mcp container
+  after replacing the files because it builds its SSL context at startup.
+* Remaining owner steps: (1) resolve the `8443` port conflicts on the-freezer
+  (Crafty) and chuck (Caddy) or approve alternate ports; (2) open `8443/tcp`
+  from the network-tools-mcp host in each target host's firewalld; (3) deploy
+  network-tools-mcp and install the three client files; (4) review/approve the
+  additive OpenBao policies, AppRoles and client role; (5) move the client key
+  and `/root/openbao-seal-backup/pki/root-ca.key` to owner-controlled custody;
+  (6) fix the stale `10.8.10.237` host-agent configs and listener cert SAN.
 * `ansible-lint firewalld-rest.yaml` (production profile) and
   `ansible-playbook firewalld-rest.yaml --syntax-check` pass with 0 failures.
 

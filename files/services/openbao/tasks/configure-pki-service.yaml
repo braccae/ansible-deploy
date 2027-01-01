@@ -51,12 +51,13 @@
 
 - name: Read the mounted secrets engines for the service PKI
   ansible.builtin.command:
-    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+    argv: [podman, exec, -e, BAO_TOKEN, -e, BAO_TLS_SERVER_NAME, openbao, bao, secrets, list, -format=json]
   become: true
   become_user: "{{ openbao_user | default('vault') }}"
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_pki_service_mounts
   changed_when: false
   check_mode: false
@@ -82,6 +83,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - secrets
@@ -94,6 +97,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: (openbao_pki_service_mount ~ '/') not in openbao_pki_service_mounts_current
   changed_when: true
   no_log: true
@@ -105,6 +109,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - secrets
@@ -116,6 +122,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: >-
     (openbao_pki_service_mount ~ '/') in openbao_pki_service_mounts_current and
     ((openbao_pki_service_mounts_current[openbao_pki_service_mount ~ '/'].config.max_lease_ttl | default(0))
@@ -130,6 +137,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -140,6 +149,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_pki_service_intermediate_ca
   changed_when: false
   check_mode: false
@@ -191,6 +201,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -205,6 +217,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_pki_service_csr
   changed_when: true
   no_log: true
@@ -253,6 +266,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -263,6 +278,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: openbao_pki_service_intermediate_missing | bool
   changed_when: true
   no_log: true
@@ -282,6 +298,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -292,6 +310,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_pki_service_urls_current
   changed_when: false
   check_mode: false
@@ -320,6 +339,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -331,6 +352,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: openbao_pki_service_urls_needs_update | bool
   changed_when: true
   no_log: true
@@ -342,6 +364,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - read
@@ -352,6 +376,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   register: openbao_pki_service_crl_current
   changed_when: false
   check_mode: false
@@ -380,6 +405,8 @@
       - exec
       - -e
       - BAO_TOKEN
+      - -e
+      - BAO_TLS_SERVER_NAME
       - openbao
       - bao
       - write
@@ -391,6 +418,7 @@
   environment:
     XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
     BAO_TOKEN: "{{ openbao_token }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_firewalld_rest_server_name }}"
   when: openbao_pki_service_crl_needs_update | bool
   changed_when: true
   no_log: true
