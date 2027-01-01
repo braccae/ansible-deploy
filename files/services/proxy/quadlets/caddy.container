@@ -57,7 +57,7 @@ Secret=crowdsec_api_key,type=env,target=CROWDSEC_API_KEY
 # Vault-backed certificate storage under kv/caddy and the active CrowdSec
 # bouncer block.
 Environment=MODE={{ proxy_caddy_mode | default('prod') }}
-Environment=VAULT_ADDR="{{ proxy_openbao_addr | default('https://10.8.10.237:8200') }}"
+Environment=VAULT_ADDR="{{ proxy_openbao_addr | default('https://10.8.10.3:8200') }}"
 Environment=VAULT_CACERT="{{ proxy_openbao_ca_path | default('/config/openbao-ca.pem') }}"
 # Podman 6 rejects type=file; type=mount (also the default) mounts the rootful
 # Podman secret as a root-owned 0444 file, readable by uid 2600:2600. Caddy's

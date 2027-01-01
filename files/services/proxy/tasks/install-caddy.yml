@@ -40,6 +40,6 @@
     proxy_cf_tunnel: false
     proxy_caddyfile_dropins: true
     proxy_caddy_mode: prod
-    proxy_openbao_addr: https://10.8.10.237:8200
+    proxy_openbao_addr: https://10.8.10.3:8200
     proxy_openbao_ca_path: /config/openbao-ca.pem
   ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml

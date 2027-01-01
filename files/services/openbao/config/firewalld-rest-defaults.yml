@@ -82,6 +82,29 @@ openbao_firewalld_rest_identity_file: /run/openbao-agent/host/identity.json
 openbao_firewalld_rest_root_anchor: /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
 openbao_firewalld_rest_cert_path: /etc/pki/tls/certs/firewalld-rest.crt
 openbao_firewalld_rest_key_path: /etc/pki/tls/private/firewalld-rest.key
+# Listen port. alma-bootc's unit hardcodes --port 8443; hosts that need a
+# different port get a systemd drop-in overriding ExecStart. Per-host values
+# use the inventory variable openbao_firewalld_rest_listen_port (the-freezer and
+# chuck use 58443 because 8443 is already used by Crafty and Caddy respectively).
+openbao_firewalld_rest_default_port: 8443
+openbao_firewalld_rest_binary: /usr/local/bin/firewalld-dbus-rest
+openbao_firewalld_rest_bind_host: 0.0.0.0
+openbao_firewalld_rest_mtls_allowed_clients: network-tools-mcp.mesh.homelabb.cc
+openbao_firewalld_rest_allowed_zones: public,internal,dmz,trusted
+openbao_firewalld_rest_default_timeout: 300
+openbao_firewalld_rest_max_timeout: 86400
+openbao_firewalld_rest_dbus_timeout: 5s
+openbao_firewalld_rest_dropin_dir: /etc/systemd/system/firewalld-dbus-rest.service.d
+openbao_firewalld_rest_dropin_file: "{{ openbao_firewalld_rest_dropin_dir }}/10-listen-port.conf"
+# Firewalld ingress: allow only the network-tools-mcp host/source to reach the
+# firewalld-rest port. Default is the dev-world/MCP host LAN address.
+openbao_firewalld_rest_firewall_configure: true
+openbao_firewalld_rest_firewall_zone: public
+# dev-world's LAN address and Cloudflare WARP address (the MCP host may reach
+# the target over either path).
+openbao_firewalld_mcp_source_addresses:
+  - 10.8.10.236
+  - 10.64.0.2
 openbao_firewalld_rest_address: "https://10.8.10.3:8200"
 openbao_firewalld_rest_bootstrap_ca_src: files/services/openbao/config/ca.crt
 openbao_firewalld_rest_bootstrap_ca_remote: /run/openbao-firewalld-rest-enroll/bootstrap-ca.pem

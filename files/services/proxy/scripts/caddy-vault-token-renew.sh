@@ -5,7 +5,7 @@
 set -euo pipefail
 
 proxy_config_dir="{{ proxy_appdata_root | default('/var/home/proxy/appdata') }}/caddy/config"
-vault_addr="{{ proxy_openbao_addr | default('https://10.8.10.237:8200') }}"
+vault_addr="{{ proxy_openbao_addr | default('https://10.8.10.3:8200') }}"
 
 exec podman run --rm --network host \
   --secret vault_token,type=mount,target=/var/run/secrets/kubernetes.io/vault_token \

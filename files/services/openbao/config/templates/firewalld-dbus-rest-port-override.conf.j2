@@ -1,0 +1,8 @@
+# Managed by Ansible (ansible-deploy openbao firewalld-rest).
+# The alma-bootc unit hardcodes --port 8443. This host uses port
+# {{ openbao_firewalld_rest_port }} because 8443 is already used by another
+# service. The remaining arguments mirror
+# /usr/lib/systemd/system/firewalld-dbus-rest.service.
+[Service]
+ExecStart=
+ExecStart={{ openbao_firewalld_rest_binary }} --host {{ openbao_firewalld_rest_bind_host }} --port {{ openbao_firewalld_rest_port }} --tls-cert {{ openbao_firewalld_rest_cert_path }} --tls-key {{ openbao_firewalld_rest_key_path }} --tls-client-ca {{ openbao_firewalld_rest_root_anchor }} --mtls-allowed-clients {{ openbao_firewalld_rest_mtls_allowed_clients }} --allowed-zones {{ openbao_firewalld_rest_allowed_zones }} --protected-ports {{ openbao_firewalld_rest_protected_ports }} --default-timeout {{ openbao_firewalld_rest_default_timeout }} --max-timeout {{ openbao_firewalld_rest_max_timeout }} --dbus-timeout {{ openbao_firewalld_rest_dbus_timeout }}

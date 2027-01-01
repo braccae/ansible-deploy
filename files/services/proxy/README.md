@@ -40,7 +40,7 @@ The Caddy containers use the vault storage module
 (`gerolf-vent/caddy-vault-storage` v1.2.4) with the defaults `secrets_mount_path
 = kv` and `secrets_path_prefix = caddy`:
 
-* `VAULT_ADDR=https://10.8.10.237:8200` (the OpenBao listener on the-freezer,
+* `VAULT_ADDR=https://10.8.10.3:8200` (the OpenBao listener on the-freezer,
   homelab internal CA).
 * `VAULT_CACERT=/config/openbao-ca.pem`. The public CA certificate is committed
   as `files/services/openbao/config/ca.crt` (the same public cert as
