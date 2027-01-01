@@ -131,6 +131,7 @@ certssh_profiles_list:
     hosts:
       - truenas
       - truenas.lab.lan
+      - cold-war
       - 10.8.10.148
 
   - name: pong
