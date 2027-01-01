@@ -1,0 +1,15 @@
+---
+# Install Caveman and wire it into Orca and Gemini/Antigravity for all bots
+# and all projects by default.
+#
+# Targets the `workstations` inventory group by default; override with
+# `-e target_hosts=<pattern>` when targeting specific hosts.
+#
+# Examples:
+#   ansible-playbook caveman.yaml -e target_hosts=dev-world --check --diff
+#   ansible-playbook caveman.yaml -e target_hosts=dev-world
+- name: Install and wire Caveman for Orca and Gemini/Antigravity
+  hosts: "{{ target_hosts | default('workstations') }}"
+  become: false
+  roles:
+    - role: caveman_orca
