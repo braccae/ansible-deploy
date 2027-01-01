@@ -43,13 +43,14 @@ default.
    byte-equivalent preservation of `"orca-status"`, and
    `~/.config/caveman/config.json`.
 
-## Orca GUI Prerequisite
+## Bot MCP Isolation (`Your MCP servers`)
 
-> **Important:** In the Orca GUI, enable:
->
-> **Bot settings > Tools > Your MCP servers: ON**
->
-> so bots load the registered Caveman MCP server tools by default.
+Bot-owned MCP servers registered via `orca bot tools add "<caveman-mcp>" --name caveman`
+are active in bot sessions even with **Bot settings > Tools > Your MCP servers: OFF**.
+
+That GUI toggle only controls whether host/global Antigravity MCP servers are
+inherited by the bot. Leaving **Your MCP servers: OFF** is recommended to keep
+bots isolated and avoid unnecessary memory usage.
 
 ## Optional CLI Auto-Wiring Flags
 

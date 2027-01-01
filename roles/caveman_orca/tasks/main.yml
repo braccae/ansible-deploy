@@ -291,12 +291,13 @@
   when: caveman_orca_manage_orca_bots | bool
   ansible.builtin.include_tasks: orca_bots.yml
 
-- name: Display Orca GUI prerequisite notice
+- name: Display Orca bot MCP isolation note
   ansible.builtin.debug:
     msg: >-
-      Orca GUI prerequisite: For each bot in Orca, ensure
-      "Bot settings > Tools > Your MCP servers: ON" is enabled so bots load
-      registered Caveman MCP tools by default.
+      Bot-owned Caveman MCP tools added via "orca bot tools add" are active
+      even with "Bot settings > Tools > Your MCP servers: OFF". That toggle
+      only controls inheriting host/global Antigravity MCP servers; leaving
+      it OFF is recommended to keep bots isolated and save RAM.
 
 - name: Run Caveman and hooks verification tasks
   when: caveman_orca_verify | bool
