@@ -119,6 +119,7 @@
     openbao_machine_role.bound_audiences | default([]) != [openbao_authentik_m2m_client_id] or
     (openbao_machine_role.bound_claims | default({})).get('sub', []) != [openbao_machine.sub] or
     openbao_machine_role.user_claim | default('') != 'sub' or
+    openbao_machine_role.groups_claim | default('') != (openbao_authentik_m2m_groups_claim | default('groups')) or
     openbao_machine_role.token_policies | default([]) != [openbao_machine.policy] or
     openbao_machine_role.token_ttl | default(0) | int != openbao_authentik_m2m_token_ttl | default(900) | int or
     openbao_machine_role.token_max_ttl | default(0) | int != openbao_authentik_m2m_token_max_ttl | default(3600) | int or

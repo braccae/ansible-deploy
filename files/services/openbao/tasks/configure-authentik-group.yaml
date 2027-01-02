@@ -117,6 +117,7 @@
   when: >-
     openbao_group_role_current.rc != 0 or
     openbao_group_role.user_claim | default('') != openbao_oidc_user_claim or
+    openbao_group_role.groups_claim | default('') != (openbao_oidc_groups_claim | default('groups')) or
     openbao_group_role.oidc_scopes | default([]) | sort != openbao_oidc_scopes | sort or
     (openbao_group_role.bound_claims | default({})).get('groups', []) != [openbao_group.name] or
     openbao_group_role.allowed_redirect_uris | default([]) | sort != openbao_oidc_allowed_redirect_uris | sort or

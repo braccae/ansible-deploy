@@ -1,0 +1,122 @@
+---
+# One external identity group and its mount-bound alias(es). Included by
+# configure-identity-groups.yaml with openbao_identity_group set.
+- name: Read external identity group {{ openbao_identity_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "identity/group/name/{{ openbao_identity_group.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_identity_group_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Parse current external identity group {{ openbao_identity_group.name }}
+  ansible.builtin.set_fact:
+    openbao_identity_group_data: >-
+      {{ ((openbao_identity_group_current.stdout | from_json).data)
+         if openbao_identity_group_current.rc == 0 else {} }}
+  no_log: true
+
+- name: Write external identity group {{ openbao_identity_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "identity/group/name/{{ openbao_identity_group.name }}"
+      - "type=external"
+      - "policies={{ openbao_identity_group.policies | join(',') }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_identity_group_current.rc != 0 or
+    openbao_identity_group_data.type | default('') != 'external' or
+    (openbao_identity_group_data.policies | default([], true) | sort) !=
+    (openbao_identity_group.policies | sort)
+  register: openbao_identity_group_written
+  changed_when: true
+  no_log: true
+
+- name: Re-read external identity group after write for {{ openbao_identity_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "identity/group/name/{{ openbao_identity_group.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_identity_group_reread
+  when: openbao_identity_group_written.rc | default(1) == 0
+  changed_when: false
+  no_log: true
+
+- name: Remember canonical ID and alias for {{ openbao_identity_group.name }}
+  ansible.builtin.set_fact:
+    openbao_identity_group_canonical_id: >-
+      {{ ((openbao_identity_group_reread.stdout | from_json).data.id)
+         if (openbao_identity_group_reread.rc | default(1) == 0)
+         else (openbao_identity_group_data.id | default('')) }}
+    openbao_identity_group_alias: >-
+      {{ (((openbao_identity_group_reread.stdout | from_json).data.alias) | default({}, true))
+         if (openbao_identity_group_reread.rc | default(1) == 0)
+         else (openbao_identity_group_data.alias | default({}, true)) }}
+  no_log: true
+
+- name: Create group alias when missing or drifted for {{ openbao_identity_group.name }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - identity/group-alias
+      - "name={{ openbao_identity_group.name }}"
+      - "mount_accessor={{ openbao_identity_mount_accessors[openbao_identity_mount] }}"
+      - "canonical_id={{ openbao_identity_group_canonical_id }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_identity_group.mounts }}"
+  loop_control:
+    loop_var: openbao_identity_mount
+    label: "{{ openbao_identity_group.name }}:{{ openbao_identity_mount }}"
+  when: >-
+    (openbao_identity_group_alias.get('mount_accessor', '') !=
+     openbao_identity_mount_accessors[openbao_identity_mount]) or
+    (openbao_identity_group_alias.get('name', '') != openbao_identity_group.name)
+  changed_when: true
+  no_log: true

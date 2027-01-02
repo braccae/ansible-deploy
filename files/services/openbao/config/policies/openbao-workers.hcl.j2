@@ -1,0 +1,18 @@
+# Templated policy for Authentik group "openbao-workers"
+# (auth/jwt-authentik external group). Each Worker account may read only its
+# own prefix under kv/workers/.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "kv/data/workers/{{ '{{identity.entity.aliases.' ~ openbao_jwt_authentik_accessor ~ '.name}}' }}/*" {
+  capabilities = ["read"]
+}
+
+path "kv/metadata/workers/{{ '{{identity.entity.aliases.' ~ openbao_jwt_authentik_accessor ~ '.name}}' }}/*" {
+  capabilities = ["list", "read"]
+}

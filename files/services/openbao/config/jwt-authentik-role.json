@@ -5,6 +5,7 @@
     "sub": {{ [openbao_machine.sub] | to_json }}
   },
   "user_claim": "sub",
+  "groups_claim": {{ openbao_authentik_m2m_groups_claim | default('groups') | to_json }},
   "token_policies": {{ [openbao_machine.policy] | to_json }},
   "token_ttl": {{ openbao_authentik_m2m_token_ttl | default(900) | int }},
   "token_max_ttl": {{ openbao_authentik_m2m_token_max_ttl | default(3600) | int }},

@@ -1,0 +1,18 @@
+# Templated shared policy for cross-domain service accounts
+# (auth/jwt-authentik external groups). Each Authentik M2M account
+# (sub = username) may read only its own service prefix.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "kv/data/services/{{ '{{identity.entity.aliases.' ~ openbao_jwt_authentik_accessor ~ '.name}}' }}/*" {
+  capabilities = ["read"]
+}
+
+path "kv/metadata/services/{{ '{{identity.entity.aliases.' ~ openbao_jwt_authentik_accessor ~ '.name}}' }}/*" {
+  capabilities = ["list", "read"]
+}
