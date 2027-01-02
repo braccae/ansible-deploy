@@ -711,14 +711,14 @@
     openbao_agent_cert_auth_common_name: "{{ inventory_hostname }}.{{ openbao_cert_auth_domain }}"
     openbao_agent_cert_auth_issue_path: "{{ openbao_pki_mount }}/issue/{{ openbao_cert_auth_pki_role_prefix }}{{ inventory_hostname }}"
     openbao_agent_cert_auth_dir: >-
-      {{ (openbao_agent_inimage_state_dir ~ '/cert-auth')
+      {{ openbao_agent_inimage_state_dir
          if (openbao_agent_layout | default('container')) == 'inimage'
          else (openbao_agent_root ~ '/cert-auth') }}
     openbao_agent_cert_auth_client_cert_file: "{{ openbao_agent_cert_auth_dir }}/client.crt"
     openbao_agent_cert_auth_client_key_file: "{{ openbao_agent_cert_auth_dir }}/client.key"
     openbao_agent_cert_auth_bundle_file: "{{ openbao_agent_cert_auth_dir }}/client-bundle.pem"
     openbao_agent_config_cert_auth_dir: >-
-      {{ (openbao_agent_inimage_state_dir ~ '/cert-auth')
+      {{ openbao_agent_inimage_state_dir
          if (openbao_agent_layout | default('container')) == 'inimage'
          else '/openbao/config/cert-auth' }}
     openbao_agent_config_cert_auth_client_cert_file: "{{ openbao_agent_config_cert_auth_dir }}/client.crt"

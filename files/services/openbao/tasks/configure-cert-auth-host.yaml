@@ -287,7 +287,7 @@
     openbao_cert_auth_host_dir: >-
       {{ (('/var/lib/openbao/' ~
            (hostvars[openbao_cert_auth_host].openbao_agent_inimage_instance |
-            default(openbao_agent_inimage_instance | default('host'))) ~ '/cert-auth')
+            default(openbao_agent_inimage_instance | default('host'))))
           if (hostvars[openbao_cert_auth_host].openbao_agent_layout | default('container')) == 'inimage'
           else ((hostvars[openbao_cert_auth_host].openbao_user_home |
                  default(openbao_user_home | default('/var/lib/vault'))) ~ '/openbao-agent/cert-auth')) }}
