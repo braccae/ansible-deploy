@@ -14,6 +14,7 @@
 #   openbao_external_access_configure configure JWT auth for Cloudflare Access
 #   openbao_authentik_oidc_configure configure OIDC auth for people (Authentik)
 #   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
+#   openbao_identity_groups_configure configure external identity groups and templated policies
 #   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
 #   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
@@ -180,6 +181,7 @@
     # (the secret cannot be read back, so it is not part of the diff).
     openbao_authentik_oidc_config_force: false
     openbao_oidc_user_claim: preferred_username
+    openbao_oidc_groups_claim: groups
     openbao_oidc_scopes:
       - openid
       - profile
@@ -224,6 +226,7 @@
     openbao_authentik_m2m_discovery_url: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
     openbao_authentik_m2m_bound_issuer: "{{ openbao_authentik_url }}/application/o/openbao-m2m/"
     openbao_authentik_m2m_client_id: TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W
+    openbao_authentik_m2m_groups_claim: groups
     # Seconds: 15 minutes and 1 hour.
     openbao_authentik_m2m_token_ttl: 900
     openbao_authentik_m2m_token_max_ttl: 3600
@@ -263,6 +266,62 @@
       - name: openbao-ldap
         sub: openbao-ldap
         policy: openbao-authentik-openbao-ldap
+    # External identity groups and templated ACL policies bound to auth/oidc/
+    # and auth/jwt-authentik/. Existing inline token_policies are kept during
+    # transition until group policies are verified live.
+    openbao_identity_groups_configure: true
+    openbao_identity_policies:
+      - name: openbao-ansible
+        template: openbao-ansible.hcl.j2
+      - name: openbao-ci
+        template: openbao-ci.hcl.j2
+      - name: openbao-workers
+        template: openbao-workers.hcl.j2
+      - name: openbao-cross-domain
+        template: openbao-cross-domain.hcl.j2
+    openbao_identity_groups:
+      - name: openbao-admin
+        policies: [openbao-authentik-admin]
+        mounts: [oidc]
+      - name: admin  # transition alias for existing superuser group
+        policies: [openbao-authentik-admin]
+        mounts: [oidc]
+      - name: openbao-certssh
+        policies: [certssh-ssh-sign]
+        mounts: [oidc]
+      - name: openbao-ansible
+        policies: [openbao-ansible]
+        mounts: [jwt-authentik]
+      - name: openbao-ci
+        policies: [openbao-ci]
+        mounts: [jwt-authentik]
+      - name: openbao-workers
+        policies: [openbao-workers]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-apps
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-auth
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-backup
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-db
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-proxy
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-media
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-virt
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
+      - name: openbao-cross-domain-nextcloud
+        policies: [openbao-cross-domain]
+        mounts: [jwt-authentik]
     # LDAP through Authentik's LDAP outpost (auth/ldap, plugin v0.2.0).
     # OpenBao searches as openbao-ldap, then binds as the user's DN with the
     # user's app password. The bind password is never a repo value: set
@@ -436,6 +495,10 @@
     - name: Configure Authentik JWT authentication for service accounts
       when: openbao_authentik_m2m_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-authentik-m2m.yaml
+
+    - name: Configure OpenBao external identity groups and templated policies
+      when: openbao_identity_groups_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-identity-groups.yaml
 
     - name: Configure OpenBao KV storage for Caddy
       when: openbao_caddy_storage_configure | bool

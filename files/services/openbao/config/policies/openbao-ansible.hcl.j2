@@ -1,0 +1,17 @@
+# Scoped automation policy for Authentik group "openbao-ansible"
+# (auth/jwt-authentik external group).
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "kv/data/ansible/*" {
+  capabilities = ["create", "read", "update", "delete", "list"]
+}
+
+path "kv/metadata/ansible/*" {
+  capabilities = ["list", "read", "delete"]
+}

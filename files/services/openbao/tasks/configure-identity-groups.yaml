@@ -1,0 +1,129 @@
+---
+# Configure OpenBao external identity groups, mount-bound group aliases, and
+# templated ACL policies for Authentik OIDC and JWT-Authentik authentication.
+#
+# Gated by openbao_identity_groups_configure and requires openbao_token (root
+# or sudo on sys/auth, sys/policies/acl, and identity/).
+- name: Require external identity group settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_identity_groups | default([]) | length > 0
+    fail_msg: >-
+      openbao_identity_groups_configure needs openbao_token and at least one
+      entry in openbao_identity_groups.
+    quiet: true
+  no_log: true
+
+- name: Read auth methods to discover mount accessors
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_identity_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Parse auth mount accessors for identity groups
+  ansible.builtin.set_fact:
+    openbao_oidc_accessor: >-
+      {{ (openbao_identity_auth_mounts.stdout | from_json).get('oidc/', {}).get('accessor', '') }}
+    openbao_jwt_authentik_accessor: >-
+      {{ (openbao_identity_auth_mounts.stdout | from_json).get('jwt-authentik/', {}).get('accessor', '') }}
+    openbao_identity_mount_accessors:
+      oidc: "{{ (openbao_identity_auth_mounts.stdout | from_json).get('oidc/', {}).get('accessor', '') }}"
+      jwt-authentik: "{{ (openbao_identity_auth_mounts.stdout | from_json).get('jwt-authentik/', {}).get('accessor', '') }}"
+  no_log: true
+
+- name: Require oidc and jwt-authentik mount accessors
+  ansible.builtin.assert:
+    that:
+      - openbao_oidc_accessor | length > 0
+      - openbao_jwt_authentik_accessor | length > 0
+    fail_msg: >-
+      Both auth/oidc/ and auth/jwt-authentik/ must be enabled before
+      configuring external identity groups.
+    quiet: true
+  no_log: true
+
+- name: Ensure templated identity policy files are installed
+  ansible.builtin.template:
+    src: "files/services/openbao/config/policies/{{ item.template }}"
+    dest: "{{ openbao_server_root }}/config/policies/{{ item.name }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ openbao_identity_policies | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Read installed templated identity policy files
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ item.name }}.hcl"
+  loop: "{{ openbao_identity_policies | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_identity_policy_files
+
+- name: Read current templated identity policies from OpenBao
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_identity_policies | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_identity_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write templated identity policies when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ item.item.name }}"
+      - "/openbao/config/policies/{{ item.item.name }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_identity_policy_current.results | zip(openbao_identity_policy_files.results) | list }}"
+  loop_control:
+    label: "{{ item.0.item.name }}"
+  when: >-
+    item.0.rc != 0 or
+    item.0.stdout | trim != item.1.content | b64decode | trim
+  changed_when: true
+  no_log: true
+
+- name: Configure each external identity group and its mount alias
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-identity-group.yaml
+  loop: "{{ openbao_identity_groups }}"
+  loop_control:
+    loop_var: openbao_identity_group
+    label: "{{ openbao_identity_group.name }}"
