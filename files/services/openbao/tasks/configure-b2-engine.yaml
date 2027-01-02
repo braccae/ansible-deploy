@@ -1,0 +1,284 @@
+---
+# Configures the baokeygen-b2 dynamic secrets engine at b2/ and data-driven
+# roles for minting short-lived Backblaze B2 application keys.
+#
+# Gated by openbao_b2_engine_configure and requires openbao_token with sudo
+# capability on sys/mounts and <mount>/*.
+#
+# Upstream Backblaze B2 base application key credentials are never committed
+# to this repository. Provide them via:
+#   - Ansible vars: openbao_b2_application_key_id, openbao_b2_application_key
+#   - Env vars: OPENBAO_B2_APPLICATION_KEY_ID, OPENBAO_B2_APPLICATION_KEY
+#   - OpenBao KV v2 path (openbao_b2_kv_path, default kv/engines/b2)
+#     with keys: application_key_id, application_key (optional: api_base_url)
+# When credentials are absent, engine config is skipped gracefully while the
+# mount and roles are still reconciled idempotently.
+- name: Require an OpenBao token for Backblaze B2 secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_b2_mount | default('') | length > 0
+      - openbao_b2_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_b2_engine_configure needs openbao_token,
+      openbao_b2_mount, and openbao_b2_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for Backblaze B2 setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_b2_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for Backblaze B2 setup
+  ansible.builtin.set_fact:
+    openbao_b2_mounts_current: "{{ openbao_b2_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible Backblaze B2 mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_b2_mount ~ '/') not in openbao_b2_mounts_current or
+        openbao_b2_mounts_current[openbao_b2_mount ~ '/'].type == openbao_b2_plugin
+    fail_msg: >-
+      The existing {{ openbao_b2_mount }}/ mount is not using plugin
+      {{ openbao_b2_plugin }}.
+    quiet: true
+
+- name: Enable the Backblaze B2 secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_b2_mount }}"
+      - "{{ openbao_b2_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_b2_mount ~ '/') not in openbao_b2_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current Backblaze B2 engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_b2_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_b2_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream Backblaze B2 credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_b2_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_b2_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_b2_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective Backblaze B2 engine config inputs
+  ansible.builtin.set_fact:
+    openbao_b2_config_current: >-
+      {{ ((openbao_b2_config_current_cmd.stdout | from_json).data)
+         if openbao_b2_config_current_cmd.rc == 0 else {} }}
+    openbao_b2_kv_data: >-
+      {{ ((openbao_b2_kv_cmd.stdout | from_json).data.data)
+         if (openbao_b2_kv_cmd is defined and not (openbao_b2_kv_cmd.skipped | default(false)) and openbao_b2_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective Backblaze B2 credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_b2_effective_key_id: >-
+      {{ openbao_b2_application_key_id
+         | default(lookup('env', 'OPENBAO_B2_APPLICATION_KEY_ID'), true)
+         | default(openbao_b2_kv_data.application_key_id | default(''), true) }}
+    openbao_b2_effective_key: >-
+      {{ openbao_b2_application_key
+         | default(lookup('env', 'OPENBAO_B2_APPLICATION_KEY'), true)
+         | default(openbao_b2_kv_data.application_key | default(''), true) }}
+    openbao_b2_effective_api_base_url: >-
+      {{ openbao_b2_api_base_url | default('https://api.backblazeb2.com', true) }}
+  no_log: true
+
+- name: Determine whether Backblaze B2 engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_b2_creds_present: >-
+      {{
+        (openbao_b2_effective_key_id | length > 0) and
+        (openbao_b2_effective_key | length > 0)
+      }}
+    openbao_b2_config_needs_write: >-
+      {{
+        (openbao_b2_config_force | default(false) | bool) or
+        openbao_b2_config_current_cmd.rc != 0 or
+        not (openbao_b2_config_current.application_key_id_set | default(false) | bool) or
+        not (openbao_b2_config_current.application_key_set | default(false) | bool) or
+        (openbao_b2_config_current.api_base_url | default('https://api.backblazeb2.com')) != openbao_b2_effective_api_base_url
+      }}
+  no_log: true
+
+- name: Report skipped Backblaze B2 engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_b2_mount }}/config write because upstream Backblaze
+      B2 credentials (application_key_id, application_key) are not yet
+      configured via vars, env, or {{ openbao_b2_kv_path | default('KV') }}.
+  when:
+    - openbao_b2_config_needs_write | bool
+    - not (openbao_b2_creds_present | bool)
+
+- name: Write the Backblaze B2 secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_b2_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'application_key_id': openbao_b2_effective_key_id,
+          'application_key': openbao_b2_effective_key
+        }
+        | combine({'api_base_url': openbao_b2_api_base_url}
+                  if (openbao_b2_api_base_url | default('') | length > 0)
+                  else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_b2_config_needs_write | bool
+    - openbao_b2_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured Backblaze B2 role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_b2_mount }}/roles/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_b2_roles | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_b2_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each Backblaze B2 role when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_b2_mount }}/roles/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'allowed_capabilities': item.item.allowed_capabilities,
+          'ttl': (item.item.ttl | default('1h')),
+          'max_ttl': (item.item.max_ttl | default('24h'))
+        }
+        | combine({'bucket_id': item.item.bucket_id}
+                  if (item.item.bucket_id | default('') | length > 0) else {})
+        | combine({'bucket_name': item.item.bucket_name}
+                  if (item.item.bucket_name | default('') | length > 0) else {})
+        | combine({'name_prefix': item.item.name_prefix}
+                  if (item.item.name_prefix | default('') | length > 0) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_b2_role_current.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    openbao_b2_role_data: >-
+      {{ ((item.stdout | from_json).data) if item.rc == 0 else {} }}
+  when: >-
+    item.rc != 0 or
+    ((openbao_b2_role_data.allowed_capabilities | default([])) | sort) != ((item.item.allowed_capabilities | default([])) | sort) or
+    (openbao_b2_role_data.bucket_id | default('')) != (item.item.bucket_id | default('')) or
+    (openbao_b2_role_data.bucket_name | default('')) != (item.item.bucket_name | default('')) or
+    (openbao_b2_role_data.name_prefix | default('')) != (item.item.name_prefix | default('')) or
+    (openbao_b2_role_data.ttl | default(0) | int) != (item.item.ttl_seconds | default(3600) | int) or
+    (openbao_b2_role_data.max_ttl | default(0) | int) != (item.item.max_ttl_seconds | default(86400) | int)
+  changed_when: true
+  no_log: true

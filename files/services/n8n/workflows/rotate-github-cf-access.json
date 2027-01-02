@@ -1,0 +1,737 @@
+{
+  "name": "Rotate GitHub CF Access Service Tokens",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 21
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 21 Days",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Target GitHub repositories and their corresponding OpenBao cf-access roles.\nconst repos = [\n  {\n    owner: 'braccae',\n    repo: 'alma-bootc',\n    cf_access_role: 'ci-gh-alma-bootc',\n    github_permissions: { secrets: 'write' }\n  }\n];\n\nreturn repos.map(r => ({ json: r }));"
+      },
+      "id": "target-repos",
+      "name": "Target Repositories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://auth.homelabb.cc/application/o/token/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "client_credentials"
+            },
+            {
+              "name": "client_id",
+              "value": "TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W"
+            },
+            {
+              "name": "scope",
+              "value": "openid"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "authentik-m2m-token",
+      "name": "Authentik M2M Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        320
+      ],
+      "notes": "Configure HTTP Basic Auth credential with Authentik service account username=n8n-cf-access-rotator and its app password."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/jwt-authentik/login",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ role: 'n8n-cf-access-rotator', jwt: $json.access_token }) }}",
+        "options": {}
+      },
+      "id": "openbao-login",
+      "name": "OpenBao JWT Login",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/token/create-orphan",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ policies: ['n8n-cf-access-rotator'], ttl: '744h', renewable: false, display_name: 'cf-access-gh-rotator' }) }}",
+        "options": {}
+      },
+      "id": "create-orphan-token",
+      "name": "Create 744h Orphan Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        320
+      ],
+      "notes": "CRITICAL: cf-access/creds/<role> leases are revoked when their parent OpenBao token expires. Requesting creds under this 744h orphan token ensures the 720h CF Access token survives after the 15m login token expires."
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop-repos",
+      "name": "Loop Over Repos",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1300,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://openbao.homelabb.cc/v1/kv/data/ansible/cf_access_leases/github/{{ $('Loop Over Repos').item.json.repo }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "read-prev-lease",
+      "name": "Read Previous Lease KV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://openbao.homelabb.cc/v1/cf-access/creds/{{ $('Loop Over Repos').item.json.cf_access_role }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('Create 744h Orphan Token').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "mint-cf-access-token",
+      "name": "Mint 720h CF Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/github/token",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ org_name: $('Loop Over Repos').item.json.owner, repositories: [$('Loop Over Repos').item.json.repo], permissions: $('Loop Over Repos').item.json.github_permissions }) }}",
+        "options": {}
+      },
+      "id": "mint-github-token",
+      "name": "Mint GitHub App Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/public-key",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-github-pubkey",
+      "name": "Get Repo Actions Public Key",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2260,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "language": "python",
+        "pythonCode": "from base64 import b64encode\n\ntry:\n    from nacl import encoding, public\nexcept ImportError as exc:\n    raise RuntimeError(\n        \"PyNaCl is required for GitHub Actions secret sealed-box encryption. \"\n        \"Add 'pynacl' to braccae/n8n-runner Containerfile (uv pip install pynacl).\"\n    ) from exc\n\ndef encrypt_secret(public_key_b64: str, secret_value: str) -> str:\n    pk = public.PublicKey(public_key_b64.encode('utf-8'), encoding.Base64Encoder())\n    sealed_box = public.SealedBox(pk)\n    encrypted = sealed_box.encrypt(secret_value.encode('utf-8'))\n    return b64encode(encrypted).decode('utf-8')\n\npub_key_data = _('Get Repo Actions Public Key').item.json\ncf_data = _('Mint 720h CF Access Token').item.json['data']\n\nreturn [{\n    'json': {\n        'key_id': pub_key_data['key_id'],\n        'encrypted_client_id': encrypt_secret(pub_key_data['key'], cf_data['client_id']),\n        'encrypted_client_secret': encrypt_secret(pub_key_data['key'], cf_data['client_secret']),\n    }\n}]"
+      },
+      "id": "encrypt-secrets",
+      "name": "Encrypt Secrets (PyNaCl SealedBox)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2500,
+        320
+      ],
+      "notes": "Requires pynacl installed in ghcr.io/braccae/n8n-runner Python task runner."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/CF_ACCESS_CLIENT_ID",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ encrypted_value: $('Encrypt Secrets (PyNaCl SealedBox)').item.json.encrypted_client_id, key_id: $('Encrypt Secrets (PyNaCl SealedBox)').item.json.key_id }) }}",
+        "options": {}
+      },
+      "id": "put-client-id",
+      "name": "PUT CF_ACCESS_CLIENT_ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2740,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/CF_ACCESS_CLIENT_SECRET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ encrypted_value: $('Encrypt Secrets (PyNaCl SealedBox)').item.json.encrypted_client_secret, key_id: $('Encrypt Secrets (PyNaCl SealedBox)').item.json.key_id }) }}",
+        "options": {}
+      },
+      "id": "put-client-secret",
+      "name": "PUT CF_ACCESS_CLIENT_SECRET",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2980,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://openbao.homelabb.cc/v1/kv/data/ansible/cf_access_leases/github/{{ $('Loop Over Repos').item.json.repo }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ data: { lease_id: $('Mint 720h CF Access Token').item.json.lease_id, orphan_accessor: $('Create 744h Orphan Token').first().json.auth.accessor, cf_token_id: $('Mint 720h CF Access Token').item.json.data.token_id || '', expires_at: $('Mint 720h CF Access Token').item.json.data.expires_at || '', rotated_at: new Date().toISOString() } }) }}",
+        "options": {}
+      },
+      "id": "record-lease-kv",
+      "name": "Record Lease in OpenBao KV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-prev-lease",
+              "leftValue": "={{ $('Read Previous Lease KV').item.json.data?.data?.lease_id || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-prev-lease",
+      "name": "Previous Lease Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "https://openbao.homelabb.cc/v1/sys/leases/revoke",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lease_id: $('Read Previous Lease KV').item.json.data.data.lease_id }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "revoke-prev-lease",
+      "name": "Revoke Previous CF Lease",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3700,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/token/revoke-accessor",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ accessor: $('Read Previous Lease KV').item.json.data.data.orphan_accessor }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "revoke-prev-orphan",
+      "name": "Revoke Previous Orphan Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3940,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "repo-summary",
+              "name": "repo",
+              "value": "={{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}",
+              "type": "string"
+            },
+            {
+              "id": "status-summary",
+              "name": "status",
+              "value": "rotated",
+              "type": "string"
+            },
+            {
+              "id": "expires-summary",
+              "name": "expires_at",
+              "value": "={{ $('Mint 720h CF Access Token').item.json.data.expires_at || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "rotation-summary",
+      "name": "Rotation Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4180,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Every 21 Days": {
+      "main": [
+        [
+          {
+            "node": "Target Repositories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Target Repositories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Target Repositories": {
+      "main": [
+        [
+          {
+            "node": "Authentik M2M Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authentik M2M Token": {
+      "main": [
+        [
+          {
+            "node": "OpenBao JWT Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenBao JWT Login": {
+      "main": [
+        [
+          {
+            "node": "Create 744h Orphan Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create 744h Orphan Token": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Repos": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Read Previous Lease KV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Previous Lease KV": {
+      "main": [
+        [
+          {
+            "node": "Mint 720h CF Access Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mint 720h CF Access Token": {
+      "main": [
+        [
+          {
+            "node": "Mint GitHub App Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mint GitHub App Token": {
+      "main": [
+        [
+          {
+            "node": "Get Repo Actions Public Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Repo Actions Public Key": {
+      "main": [
+        [
+          {
+            "node": "Encrypt Secrets (PyNaCl SealedBox)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encrypt Secrets (PyNaCl SealedBox)": {
+      "main": [
+        [
+          {
+            "node": "PUT CF_ACCESS_CLIENT_ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PUT CF_ACCESS_CLIENT_ID": {
+      "main": [
+        [
+          {
+            "node": "PUT CF_ACCESS_CLIENT_SECRET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PUT CF_ACCESS_CLIENT_SECRET": {
+      "main": [
+        [
+          {
+            "node": "Record Lease in OpenBao KV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Lease in OpenBao KV": {
+      "main": [
+        [
+          {
+            "node": "Previous Lease Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Previous Lease Exists?": {
+      "main": [
+        [
+          {
+            "node": "Revoke Previous CF Lease",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rotation Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke Previous CF Lease": {
+      "main": [
+        [
+          {
+            "node": "Revoke Previous Orphan Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke Previous Orphan Token": {
+      "main": [
+        [
+          {
+            "node": "Rotation Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rotation Summary": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "openbao"
+    },
+    {
+      "name": "cf-access"
+    },
+    {
+      "name": "github"
+    }
+  ]
+}
