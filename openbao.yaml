@@ -16,6 +16,7 @@
 #   openbao_authentik_m2m_configure  configure JWT auth for Authentik service accounts
 #   openbao_identity_groups_configure configure external identity groups and templated policies
 #   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
+#   openbao_database_mysql_configure configure the database/ mount for OCI MySQL HeatWave
 #   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
 #   openbao_plugins                   external auth plugin OCI images (ldap, radius)
@@ -92,6 +93,53 @@
     # servers for Vault-backed certificate storage (files/services/proxy).
     # The token itself is not created here (see README.md).
     openbao_caddy_storage_configure: true
+    # Database secrets engine (built-in mysql-database-plugin) for OCI managed
+    # MySQL HeatWave. Disabled by default until live apply with admin creds.
+    # Secrets (openbao_database_mysql_username, openbao_database_mysql_password,
+    # openbao_token) are never stored in this repo.
+    openbao_database_mysql_configure: false
+    openbao_database_mysql_mount: database
+    openbao_database_mysql_connection_name: oci-mysql
+    # !unsafe keeps mysql-database-plugin's {{username}}/{{password}} DSN
+    # placeholders from being evaluated by Ansible's Jinja pass.
+    openbao_database_mysql_connection_url: !unsafe "{{username}}:{{password}}@tcp(mysql.public.oci.oraclevcn.com:3306)/"
+    openbao_database_mysql_verify_connection: true
+    # OCI HeatWave presents a CN-only certificate (no SANs) issued by its
+    # internal CN=MySQL_Endpoint_CA, so skip-verify is the default until a
+    # verified CA bundle / SAN-bearing cert is configured.
+    openbao_database_mysql_tls: skip-verify
+    openbao_database_mysql_tls_ca: ""
+    openbao_database_mysql_tls_ca_file: ""
+    openbao_database_mysql_max_open_connections: 4
+    openbao_database_mysql_max_idle_connections: 2
+    openbao_database_mysql_max_connection_lifetime: 5m
+    openbao_database_mysql_config_force: false
+    openbao_database_mysql_rotate_root: false
+    openbao_database_mysql_roles:
+      - name: oci-mysql-ro
+        default_ttl: 4h
+        default_ttl_seconds: 14400
+        max_ttl: 8h
+        max_ttl_seconds: 28800
+        creation_statements:
+          - !unsafe "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';"
+          - !unsafe "GRANT SELECT, SHOW VIEW, PROCESS ON *.* TO '{{name}}'@'%';"
+        revocation_statements:
+          - !unsafe "DROP USER IF EXISTS '{{name}}'@'%';"
+      - name: oci-mysql-admin
+        default_ttl: 1h
+        default_ttl_seconds: 3600
+        max_ttl: 4h
+        max_ttl_seconds: 14400
+        # Omits SUPER, FILE, SHUTDOWN, RELOAD, CREATE USER, and GRANT OPTION
+        # for compatibility with OCI managed MySQL HeatWave.
+        creation_statements:
+          - !unsafe "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';"
+          - !unsafe "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON *.* TO '{{name}}'@'%';"
+          - !unsafe "GRANT CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER, EVENT ON *.* TO '{{name}}'@'%';"
+          - !unsafe "GRANT CREATE TEMPORARY TABLES, LOCK TABLES, SHOW DATABASES, PROCESS ON *.* TO '{{name}}'@'%';"
+        revocation_statements:
+          - !unsafe "DROP USER IF EXISTS '{{name}}'@'%';"
     # External auth plugins: OpenBao 2.7 ships neither LDAP nor RADIUS.
     # The declarative plugin stanza pulls each pinned OCI artifact into the
     # writable plugin directory on server start.
@@ -283,6 +331,10 @@
         template: openbao-workers.hcl.j2
       - name: openbao-cross-domain
         template: openbao-cross-domain.hcl.j2
+      - name: db-admin
+        template: db-admin.hcl.j2
+      - name: db-ro
+        template: db-ro.hcl.j2
     openbao_identity_groups:
       - name: openbao-admin
         policies: [openbao-authentik-admin]
@@ -292,6 +344,12 @@
         mounts: [oidc]
       - name: openbao-certssh
         policies: [certssh-ssh-sign]
+        mounts: [oidc]
+      - name: db-admin
+        policies: [db-admin]
+        mounts: [oidc]
+      - name: db-ro
+        policies: [db-ro]
         mounts: [oidc]
       - name: openbao-ansible
         policies: [openbao-ansible]
@@ -526,6 +584,10 @@
     - name: Configure OpenBao KV storage for Caddy
       when: openbao_caddy_storage_configure | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-caddy-storage.yaml
+
+    - name: Configure the OpenBao MySQL database secrets engine
+      when: openbao_database_mysql_configure | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-database-mysql.yaml
 
     - name: Configure Authentik LDAP authentication
       when: openbao_authentik_ldap_configure | bool

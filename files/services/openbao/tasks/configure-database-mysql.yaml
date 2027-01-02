@@ -1,0 +1,267 @@
+---
+# Configures the built-in OpenBao database secrets engine (mysql-database-plugin)
+# for the OCI managed MySQL HeatWave instance, plus dynamic roles.
+#
+# Gated by openbao_database_mysql_configure and requires openbao_token with
+# sudo capability on sys/mounts and database/*. Admin MySQL credentials are
+# never stored in git: pass openbao_database_mysql_username and
+# openbao_database_mysql_password via vaulted vars, extra vars at runtime, or
+# OPENBAO_DATABASE_MYSQL_USERNAME / OPENBAO_DATABASE_MYSQL_PASSWORD.
+- name: Require an OpenBao token for database secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_database_mysql_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for database setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_db_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for database setup
+  ansible.builtin.set_fact:
+    openbao_db_mounts_current: "{{ openbao_db_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible database mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_database_mysql_mount ~ '/') not in openbao_db_mounts_current or
+        openbao_db_mounts_current[openbao_database_mysql_mount ~ '/'].type == 'database'
+    fail_msg: >-
+      The existing {{ openbao_database_mysql_mount }}/ mount is not a database secrets engine.
+    quiet: true
+
+- name: Enable the database secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_database_mysql_mount }}"
+      - database
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_database_mysql_mount ~ '/') not in openbao_db_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current MySQL database connection config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_database_mysql_mount }}/config/{{ openbao_database_mysql_connection_name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_db_mysql_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Parse the current MySQL database connection config
+  ansible.builtin.set_fact:
+    openbao_db_mysql_config_current: >-
+      {{ ((openbao_db_mysql_config_current_cmd.stdout | from_json).data)
+         if openbao_db_mysql_config_current_cmd.rc == 0 else {} }}
+    openbao_db_mysql_allowed_roles: >-
+      {{ openbao_database_mysql_roles | map(attribute='name') | list | sort }}
+    openbao_db_mysql_effective_username: >-
+      {{ openbao_database_mysql_username | default(lookup('env', 'OPENBAO_DATABASE_MYSQL_USERNAME'), true) }}
+    openbao_db_mysql_effective_password: >-
+      {{ openbao_database_mysql_password | default(lookup('env', 'OPENBAO_DATABASE_MYSQL_PASSWORD'), true) }}
+    openbao_db_mysql_tls_ca_content: >-
+      {{ (lookup('file', openbao_database_mysql_tls_ca_file))
+         if (openbao_database_mysql_tls_ca_file | default('') | length > 0)
+         else (openbao_database_mysql_tls_ca | default('')) }}
+  no_log: true
+
+- name: Determine whether the MySQL database connection config needs writing
+  ansible.builtin.set_fact:
+    openbao_db_mysql_config_needs_write: >-
+      {{
+        (openbao_database_mysql_config_force | default(false) | bool) or
+        openbao_db_mysql_config_current_cmd.rc != 0 or
+        (openbao_db_mysql_config_current.plugin_name | default('')) != 'mysql-database-plugin' or
+        ((openbao_db_mysql_config_current.allowed_roles | default([], true)) | sort) != openbao_db_mysql_allowed_roles or
+        ((openbao_db_mysql_config_current.connection_details | default({})).connection_url | default('')) != openbao_database_mysql_connection_url or
+        ((openbao_db_mysql_config_current.connection_details | default({})).tls | default('')) != openbao_database_mysql_tls or
+        ((openbao_db_mysql_config_current.connection_details | default({})).max_open_connections
+          | default(4) | int) != (openbao_database_mysql_max_open_connections | int) or
+        ((openbao_db_mysql_config_current.connection_details | default({})).max_idle_connections
+          | default(0) | int) != (openbao_database_mysql_max_idle_connections | int)
+      }}
+
+- name: Require MySQL admin credentials when writing the connection config
+  ansible.builtin.assert:
+    that:
+      - openbao_db_mysql_effective_username | length > 0
+      - openbao_db_mysql_effective_password | length > 0
+    fail_msg: >-
+      Writing {{ openbao_database_mysql_mount }}/config/{{ openbao_database_mysql_connection_name }}
+      requires openbao_database_mysql_username and openbao_database_mysql_password
+      (or OPENBAO_DATABASE_MYSQL_USERNAME and OPENBAO_DATABASE_MYSQL_PASSWORD).
+    quiet: true
+  when: openbao_db_mysql_config_needs_write | bool
+  no_log: true
+
+- name: Build the MySQL database connection config payload
+  ansible.builtin.set_fact:
+    openbao_db_mysql_config_payload: >-
+      {{
+        {
+          'plugin_name': 'mysql-database-plugin',
+          'allowed_roles': openbao_db_mysql_allowed_roles,
+          'connection_url': openbao_database_mysql_connection_url,
+          'username': openbao_db_mysql_effective_username,
+          'password': openbao_db_mysql_effective_password,
+          'verify_connection': (openbao_database_mysql_verify_connection | bool),
+          'tls': openbao_database_mysql_tls,
+          'max_open_connections': (openbao_database_mysql_max_open_connections | int),
+          'max_idle_connections': (openbao_database_mysql_max_idle_connections | int),
+          'max_connection_lifetime': openbao_database_mysql_max_connection_lifetime
+        }
+        | combine({'tls_ca': openbao_db_mysql_tls_ca_content} if (openbao_db_mysql_tls_ca_content | length > 0) else {})
+      }}
+  when: openbao_db_mysql_config_needs_write | bool
+  no_log: true
+
+- name: Write the MySQL database connection config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_database_mysql_mount }}/config/{{ openbao_database_mysql_connection_name }}"
+      - "-"
+    stdin: "{{ openbao_db_mysql_config_payload | to_json }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_db_mysql_config_needs_write | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured MySQL dynamic role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_database_mysql_mount }}/roles/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_database_mysql_roles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_db_mysql_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each MySQL dynamic role when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_database_mysql_mount }}/roles/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'db_name': openbao_database_mysql_connection_name,
+          'creation_statements': item.item.creation_statements,
+          'revocation_statements': item.item.revocation_statements,
+          'default_ttl': item.item.default_ttl,
+          'max_ttl': item.item.max_ttl
+        } | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_db_mysql_role_current.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    openbao_db_role_data: >-
+      {{ ((item.stdout | from_json).data) if item.rc == 0 else {} }}
+  when: >-
+    item.rc != 0 or
+    openbao_db_role_data.db_name | default('') != openbao_database_mysql_connection_name or
+    openbao_db_role_data.creation_statements | default([], true) != item.item.creation_statements or
+    openbao_db_role_data.revocation_statements | default([], true) != item.item.revocation_statements or
+    (openbao_db_role_data.default_ttl | default(0) | int) != (item.item.default_ttl_seconds | int) or
+    (openbao_db_role_data.max_ttl | default(0) | int) != (item.item.max_ttl_seconds | int)
+  changed_when: true
+  no_log: true
+
+- name: Rotate the MySQL admin root credential when explicitly requested
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -force
+      - "{{ openbao_database_mysql_mount }}/rotate-root/{{ openbao_database_mysql_connection_name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_database_mysql_rotate_root | default(false) | bool
+  changed_when: true
+  no_log: true
