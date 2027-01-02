@@ -558,7 +558,7 @@
     openbao_tailscale_engine_configure: false
     openbao_tailscale_mount: tailscale
     openbao_tailscale_plugin: baokeygen-tailscale
-    openbao_tailscale_kv_path: kv/ci/engines/tailscale
+    openbao_tailscale_kv_path: kv/engines/tailscale
     openbao_tailscale_api_base_url: ""
     openbao_tailscale_config_force: false
     openbao_tailscale_roles:
@@ -580,7 +580,7 @@
     openbao_cf_access_engine_configure: false
     openbao_cf_access_mount: cf-access
     openbao_cf_access_plugin: baokeygen-cf-access
-    openbao_cf_access_kv_path: kv/ci/engines/cf-access
+    openbao_cf_access_kv_path: kv/engines/cf-access
     openbao_cf_access_api_base_url: ""
     openbao_cf_access_config_force: false
     openbao_cf_access_max_lease_ttl: 8760h

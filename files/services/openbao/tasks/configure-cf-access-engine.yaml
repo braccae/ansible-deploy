@@ -10,7 +10,7 @@
 # Provide them via:
 #   - Ansible vars: openbao_cf_access_account_id, openbao_cf_access_api_token
 #   - Env vars: OPENBAO_CF_ACCESS_ACCOUNT_ID, OPENBAO_CF_ACCESS_API_TOKEN
-#   - OpenBao KV v2 path (openbao_cf_access_kv_path, default kv/ci/engines/cf-access)
+#   - OpenBao KV v2 path (openbao_cf_access_kv_path, default kv/engines/cf-access)
 #     with keys: account_id, api_token
 # When credentials are absent, engine config is skipped gracefully while the
 # mount, lease TTL tuning, and roles are still reconciled idempotently.
