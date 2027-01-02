@@ -4,6 +4,7 @@
 #
 # Safe defaults:
 #   openbao_server_enabled           deploy/start the (sealed, uninitialized) server
+#   openbao_cf_tunnel_enabled        deploy the rootful cloudflared quadlet on the VM
 #   openbao_seal_enabled             wire the TPM static seal (needs a provisioned key)
 #   openbao_storage_backend          raft (default) or postgresql
 #   openbao_tls_disable              false: TLS listener (play defaults match live)
@@ -42,6 +43,8 @@
     openbao_audit_log_maxsize: 100M
     openbao_audit_log_rotate: 14
     openbao_server_enabled: true
+    openbao_cf_tunnel_enabled: true
+    openbao_cf_tunnel_secret_name: cf_tunnel_token
     openbao_user: vault
     openbao_user_home: /var/lib/vault
     # The vault user is uid 2802 on the-freezer, so the fleet convention
@@ -617,6 +620,10 @@
     - name: Install the OpenBao server
       when: openbao_server_enabled | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/install-server.yaml
+
+    - name: Install the Cloudflare Tunnel quadlet
+      when: openbao_cf_tunnel_enabled | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/install-cf-tunnel.yaml
 
     - name: Keep the WARP reachability exception for the OpenBao TLS port
       when: openbao_warp_reachability_enabled | bool

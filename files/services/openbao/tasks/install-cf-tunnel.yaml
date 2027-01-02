@@ -1,0 +1,45 @@
+---
+# Deploys the rootful Cloudflare Tunnel quadlet on the OpenBao VM so
+# openbao.homelabb.cc is served via the tunnel without exposing the token in
+# the unit file. The Podman secret (default: cf_tunnel_token) is created
+# out-of-band on the target host before running this task.
+- name: Check for the rootful Cloudflare Tunnel Podman secret
+  ansible.builtin.command:
+    argv: [podman, secret, exists, "{{ openbao_cf_tunnel_secret_name | default('cf_tunnel_token') }}"]
+  register: openbao_cf_tunnel_secret_exists
+  changed_when: false
+  failed_when: false
+
+- name: Require the Cloudflare Tunnel Podman secret
+  ansible.builtin.assert:
+    that:
+      - openbao_cf_tunnel_secret_exists.rc == 0
+    fail_msg: >-
+      Rootful Podman secret {{ openbao_cf_tunnel_secret_name | default('cf_tunnel_token') }}
+      is missing on {{ inventory_hostname }}. Create it with
+      `podman secret create --replace cf_tunnel_token -` before deploying.
+    quiet: true
+
+- name: Ensure the system quadlet directory exists
+  ansible.builtin.file:
+    path: /etc/containers/systemd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the rootful Cloudflare Tunnel quadlet
+  ansible.builtin.template:
+    src: files/services/openbao/quadlets/cf_tunnel.container
+    dest: /etc/containers/systemd/cf_tunnel.container
+    owner: root
+    group: root
+    mode: "0644"
+
+# Quadlet-generated units carry [Install] WantedBy=multi-user.target via the
+# generator rather than a symlink on disk, so manage activation via state.
+- name: Start the Cloudflare Tunnel service
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: cf_tunnel.service
+    state: started

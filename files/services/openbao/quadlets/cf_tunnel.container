@@ -1,0 +1,21 @@
+[Unit]
+Description=Cloudflare Tunnel Daemon (OpenBao)
+After=network-online.target
+Requires=network-online.target
+
+[Container]
+# The tunnel token is injected as TUNNEL_TOKEN from a rootful Podman secret
+# instead of being written into the unit file.
+Exec=tunnel --no-autoupdate run
+Image=docker.io/cloudflare/cloudflared:latest
+AutoUpdate=registry
+Network=host
+Secret={{ openbao_cf_tunnel_secret_name | default('cf_tunnel_token') }},type=env,target=TUNNEL_TOKEN
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutSec=600
+
+[Install]
+WantedBy=multi-user.target
