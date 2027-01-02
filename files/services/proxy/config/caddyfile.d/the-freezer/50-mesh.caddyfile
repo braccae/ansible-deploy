@@ -68,11 +68,6 @@ llama-fast.mesh.homelabb.cc {
 	reverse_proxy http://10.8.10.74:6418
 }
 
-adguard.mesh.homelabb.cc {
-	import mesh_tls
-	reverse_proxy http://10.8.10.62
-}
-
 vaultwarden.mesh.homelabb.cc {
 	import mesh_tls
 	reverse_proxy http://10.8.10.32:8080

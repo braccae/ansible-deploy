@@ -17,7 +17,21 @@ plugin_auto_download = {{ 'true' if (openbao_plugin_auto_download | default(true
 plugin_auto_register = {{ 'true' if (openbao_plugin_auto_register | default(true) | bool) else 'false' }}
 {% for openbao_plugin in openbao_plugins %}
 plugin "{{ openbao_plugin.type }}" "{{ openbao_plugin.name }}" {
+{% if openbao_plugin.image is defined %}
   image = "{{ openbao_plugin.image }}"
+{% endif %}
+{% if openbao_plugin.command is defined %}
+  command = "{{ openbao_plugin.command }}"
+{% endif %}
+{% if openbao_plugin.version is defined %}
+  version = "{{ openbao_plugin.version }}"
+{% endif %}
+{% if openbao_plugin.sha256sum is defined %}
+  sha256sum = "{{ openbao_plugin.sha256sum }}"
+{% endif %}
+{% if openbao_plugin.args is defined %}
+  args = {{ openbao_plugin.args | to_json }}
+{% endif %}
 }
 {% endfor %}
 {% endif %}
@@ -69,6 +83,19 @@ listener "tcp" {
   tls_min_version = "tls13"
 {% endif %}
 }
+{% for extra_addr in openbao_extra_listen_addresses | default([]) %}
+
+listener "tcp" {
+  address         = "{{ extra_addr }}"
+  cluster_address = "127.0.0.1:{{ 8201 + loop.index }}"
+  tls_disable     = {{ 'true' if (openbao_tls_disable | default(true) | bool) else 'false' }}
+{% if not (openbao_tls_disable | default(true) | bool) %}
+  tls_cert_file   = "{{ openbao_tls_cert_file }}"
+  tls_key_file    = "{{ openbao_tls_key_file }}"
+  tls_min_version = "tls13"
+{% endif %}
+}
+{% endfor %}
 
 # Every request and response is recorded; sensitive values are HMAC'd, not
 # stored in the clear. The log directory is a bind mount owned by the

@@ -175,15 +175,27 @@
     mode: "0700"
   when: not (openbao_tls_disable | default(true) | bool)
 
-- name: Require TLS source files when the listener TLS is enabled
+- name: Check for host-managed OpenBao listener TLS files
+  ansible.builtin.stat:
+    path: "{{ openbao_server_root }}/config/tls/{{ item }}"
+  loop:
+    - server.crt
+    - server.key
+  register: openbao_tls_host_files
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_cert_src | default('') | length == 0 or openbao_tls_key_src | default('') | length == 0
+
+- name: Require TLS source files or host-managed certs when listener TLS is enabled
   ansible.builtin.assert:
     that:
-      - openbao_tls_cert_src | default('') | length > 0
-      - openbao_tls_key_src | default('') | length > 0
+      - >-
+        (openbao_tls_cert_src | default('') | length > 0 and openbao_tls_key_src | default('') | length > 0)
+        or (openbao_tls_host_files.results | map(attribute='stat.exists') | list == [true, true])
     fail_msg: >-
-      openbao_tls_disable=false needs openbao_tls_cert_src and
-      openbao_tls_key_src (controller-side files for
-      openbao.mesh.homelabb.cc).
+      openbao_tls_disable=false needs either openbao_tls_cert_src and
+      openbao_tls_key_src (controller-side files) or existing host-managed
+      files under {{ openbao_server_root }}/config/tls/{server.crt,server.key}.
     quiet: true
   when: not (openbao_tls_disable | default(true) | bool)
 
@@ -199,7 +211,9 @@
   become: true
   check_mode: false
   register: openbao_tls_cert_local
-  when: not (openbao_tls_disable | default(true) | bool)
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_cert_src | default('') | length > 0
 
 - name: Install the OpenBao listener certificate
   ansible.builtin.copy:
@@ -208,7 +222,9 @@
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
     mode: "0644"
-  when: not (openbao_tls_disable | default(true) | bool)
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_cert_src | default('') | length > 0
 
 - name: Read the OpenBao listener key on the controller
   ansible.builtin.slurp:
@@ -220,7 +236,9 @@
   check_mode: false
   register: openbao_tls_key_local
   no_log: true
-  when: not (openbao_tls_disable | default(true) | bool)
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_key_src | default('') | length > 0
 
 - name: Install the OpenBao listener key
   ansible.builtin.copy:
@@ -230,7 +248,9 @@
     group: "{{ openbao_user | default('vault') }}"
     mode: "0600"
   no_log: true
-  when: not (openbao_tls_disable | default(true) | bool)
+  when:
+    - not (openbao_tls_disable | default(true) | bool)
+    - openbao_tls_key_src | default('') | length > 0
 
 # The CA certificate (not a secret) is only needed when clients, including
 # the in-container CLI, must verify a private CA.
@@ -271,6 +291,15 @@
     owner: "{{ openbao_user | default('vault') }}"
     group: "{{ openbao_user | default('vault') }}"
     mode: "0755"
+
+- name: Install the rootless OpenBao pod quadlet
+  ansible.builtin.template:
+    src: files/services/openbao/quadlets/openbao.pod
+    dest: "{{ openbao_user_home | default('/var/lib/vault') }}/.config/containers/systemd/openbao.pod"
+    owner: "{{ openbao_user | default('vault') }}"
+    group: "{{ openbao_user | default('vault') }}"
+    mode: "0644"
+  register: openbao_server_pod
 
 - name: Install the rootless OpenBao quadlet
   ansible.builtin.template:

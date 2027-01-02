@@ -27,8 +27,8 @@
 # Secrets are never playbook variable values: the seal key is a root-only file
 # on the target host (openbao_seal_provision_key_file), the PostgreSQL URL and
 # the AppRole credentials come from vaulted vars.
-- name: OpenBao server (the-freezer)
-  hosts: the-freezer
+- name: OpenBao server (openbao VM)
+  hosts: openbao
   become: true
   vars:
     openbao_server_root: /var/appdata/openbao
@@ -53,10 +53,10 @@
     openbao_seal_provision_key_file: ""
     openbao_tpm2_device: /dev/tpmrm0
     openbao_script_dir: /etc/openbao/scripts
-    # Storage. The owner chose the local per-host pg19 (127.0.0.1:5433) over
-    # Raft so Postgres tooling can back it up later; the central Postgres is
-    # out of scope. The role/database come from config/postgres-init.sql and
-    # the connection URL lives in a Podman secret (never this file).
+    # Storage. Dedicated rootless db-user Postgres 19 on this VM
+    # (127.0.0.1:5432, exposed on 10.8.10.63:5432 for Databasus 10.8.10.148/32
+    # backups). The role/database come from config/postgres-init.sql and the
+    # connection URL lives in a Podman secret (never this file).
     openbao_storage_backend: postgresql
     openbao_pg_ha_enabled: false
     openbao_pg_max_parallel: 128
@@ -65,19 +65,19 @@
     # openbao_pg_connection_url is optional: set it (vaulted vars) to create
     # or rotate the Podman secret, or leave it unset when the secret already
     # exists on the host.
-    # TLS. End-to-end TLS to caddy-public is owner-approved and live on
-    # the-freezer, on its LAN address 10.8.10.3 with the homelab internal
-    # listener CA (the public issuer terminates the browser side on
-    # caddy-public). The listener CA key and server key are root-only files on
-    # the automation host; install-server.yaml reads them via localhost become.
+    # TLS. Direct Let's Encrypt DNS-01 certificate for openbao.homelabb.cc
+    # managed on this VM (/var/appdata/openbao/config/tls/{server.crt,server.key}).
+    # Listens on 10.8.10.63:443, 10.8.10.63:8200, and 127.0.0.1:8200.
     openbao_tls_disable: false
-    openbao_listen_address: 10.8.10.3:8200
-    openbao_cluster_listen_address: 10.8.10.3:8201
-    openbao_tls_cert_src: /root/openbao-seal-backup/tls/openbao-server.crt
-    openbao_tls_key_src: /root/openbao-seal-backup/tls/openbao-server.key
-    # The listener CA certificate (public, also committed in the repo). It is
-    # also what the in-container CLI trusts (BAO_CACERT).
-    openbao_tls_ca_src: files/services/openbao/config/ca.crt
+    openbao_api_addr: https://openbao.homelabb.cc
+    openbao_listen_address: 10.8.10.63:443
+    openbao_extra_listen_addresses:
+      - 10.8.10.63:8200
+      - 127.0.0.1:8200
+    openbao_cluster_listen_address: 10.8.10.63:8201
+    openbao_tls_cert_src: ""
+    openbao_tls_key_src: ""
+    openbao_tls_ca_src: ""
     openbao_tls_cert_file: /openbao/config/tls/server.crt
     openbao_tls_key_file: /openbao/config/tls/server.key
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
@@ -100,7 +100,43 @@
       - type: auth
         name: radius
         image: ghcr.io/openbao/openbao-plugin-auth-radius:v0.2.0@sha256:047657dd7458ee1b13d2a1b9ec9b55f214e818c027ee4fbecefed9278c94d707
-    # External access: Cloudflare Access fronts openbao.mesh.homelabb.cc and
+      - type: secret
+        name: baokeygen-tailscale
+        image: ghcr.io/braccae/baokeygen:tailscale@sha256:6844e757c9f3eb98af0a3dd0e78bd36c57ab42572bb4144bcc8eed131b21f9d7
+        version: v0.1.0
+        args:
+          - --tailscale
+      - type: secret
+        name: baokeygen-b2
+        image: ghcr.io/braccae/baokeygen:b2@sha256:86e70404ebfcdf94844cb3811dbdb9503ca45364332ac8966530003011a04af1
+        version: v0.1.0
+        args:
+          - --b2
+      - type: secret
+        name: baokeygen-cf-access
+        image: ghcr.io/braccae/baokeygen:cf-access@sha256:5b4cdd40b742a1f02385a83e08f59e6d22360d5ece32b105e185269ee4a7142e
+        version: v0.1.0
+        args:
+          - --cf-access
+      - type: secret
+        name: gcp
+        image: ghcr.io/openbao/openbao-plugin-secrets-gcp:v0.23.2@sha256:df3bf223cddd11abd71e8f6da1504b907672871a748d35ead794b0dfd31674e1
+        version: v0.23.2
+      - type: secret
+        name: ldap
+        image: ghcr.io/openbao/openbao-plugin-secrets-ldap:v0.1.1@sha256:1c9bca950ea399cded489820aff334321d086b9d456fe42801587873d0c0b5c4
+        version: v0.1.1
+      - type: secret
+        name: cloudflare
+        command: vault-cloudflare-secret-engine
+        version: v1.3.1
+        sha256sum: 6f17b500c52cd6b05cb872e1d151ff6636c71a0a4448174c56029b9f44e98532
+      - type: secret
+        name: github
+        command: vault-plugin-secrets-github
+        version: v2.4.0
+        sha256sum: cd7b9ac7f765aeeddad2ad0483b37f8cc05eb37188fa23949987f3f7c02f83b2
+    # External access: Cloudflare Access / tunnel fronts openbao.homelabb.cc and
     # injects Cf-Access-Jwt-Assertion. Only non-secret identifiers are here:
     # the team domain, the Access application AUD and the service token client
     # IDs. Service token secrets never go in the repo.
@@ -334,7 +370,7 @@
     openbao_pki_root_ca_server_path: "{{ openbao_server_root }}/config/pki-root-ca.pem"
     openbao_pki_csr_server_path: "{{ openbao_server_root }}/config/pki-host-intermediate.csr"
     openbao_pki_intermediate_cert_server_path: "{{ openbao_server_root }}/config/pki-host-intermediate.crt"
-    openbao_api_base_url: https://openbao.mesh.homelabb.cc/v1
+    openbao_api_base_url: https://openbao.homelabb.cc/v1
     openbao_pki_url_issuing_certificate: "{{ openbao_api_base_url }}/{{ openbao_pki_mount }}/ca"
     openbao_pki_url_crl_distribution_points: "{{ openbao_api_base_url }}/{{ openbao_pki_mount }}/crl"
     openbao_pki_crl_expiry: 72h
@@ -532,15 +568,10 @@
     # hosts (ping; detected by /run/ostree-booted). Bootc hosts get it at
     # runtime from KV through the in-image agent and certificate installer.
     openbao_pki_install_trust_anchor: true
-    # Every host talks to the same TLS listener. The-freezer's LAN address is
-    # 10.8.10.3; the listener certificate's DNS SAN is openbao.mesh.homelabb.cc,
-    # so set tls_server_name when connecting by IP.
-    openbao_agent_address: "https://10.8.10.3:8200"
-    openbao_agent_tls_server_name: "openbao.mesh.homelabb.cc"
-    # The live listener uses the homelab internal CA; the public cert is in the
-    # repo and is not a secret. Keep these defaults so a re-run does not render
-    # an agent that cannot verify the listener TLS certificate.
-    openbao_agent_ca_cert_src: files/services/openbao/config/ca.crt
+    # Every host talks to the dedicated OpenBao VM over public LE TLS.
+    openbao_agent_address: "https://openbao.homelabb.cc"
+    openbao_agent_tls_server_name: "openbao.homelabb.cc"
+    openbao_agent_ca_cert_src: ""
     # The SSH user CA is owner-approved for the whole agent fleet, ping
     # included (2026-12-21). install-sshd-ca.yaml never disables key auth,
     # validates with sshd -t and only reloads sshd when the staged files
@@ -552,7 +583,7 @@
     # second owner-supplied value. A host whose agent already rendered the key
     # can resolve it locally, which keeps --limit runs working.
     openbao_sshd_ca_public_key: >-
-      {{ hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('') }}
+      {{ hostvars['openbao']['openbao_ssh_ca_public_key'] | default(hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('')) }}
     openbao_sshd_service: sshd.service
   tasks:
     - name: Install the OpenBao agent
@@ -594,7 +625,7 @@
     openbao_sshd_ca_enabled: true
     openbao_sshd_reload: true
     openbao_sshd_ca_public_key: >-
-      {{ hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('') }}
+      {{ hostvars['openbao']['openbao_ssh_ca_public_key'] | default(hostvars['the-freezer']['openbao_ssh_ca_public_key'] | default('')) }}
   tasks:
     - name: Stage the OpenBao SSH user CA in sshd
       when: openbao_sshd_ca_enabled | bool

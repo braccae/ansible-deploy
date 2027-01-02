@@ -35,7 +35,7 @@
         # Prod mode stores certificates in OpenBao (KV v2 kv/caddy) and
         # enables the CrowdSec bouncer block.
         proxy_caddy_mode: prod
-        proxy_openbao_addr: https://10.8.10.3:8200
+        proxy_openbao_addr: https://openbao.homelabb.cc
         proxy_openbao_ca_path: /config/openbao-ca.pem
       ansible.builtin.include_tasks: files/services/proxy/tasks/install.yaml
 

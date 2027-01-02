@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Let's Encrypt DNS-01 renewal check for openbao.homelabb.cc
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target
