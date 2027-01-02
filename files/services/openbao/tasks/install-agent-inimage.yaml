@@ -35,9 +35,9 @@
     mode: "{{ item.mode }}"
   loop:
     - path: "{{ openbao_agent_inimage_state_dir }}"
-      owner: root
+      owner: "{{ openbao_agent_inimage_user if (openbao_agent_auth_method | default('approle')) == 'cert' else 'root' }}"
       group: "{{ openbao_agent_inimage_user }}"
-      mode: "0750"
+      mode: "{{ '0700' if (openbao_agent_auth_method | default('approle')) == 'cert' else '0750' }}"
     - path: "{{ openbao_agent_inimage_staging_dir }}"
       owner: "{{ openbao_agent_inimage_user }}"
       group: "{{ openbao_agent_inimage_user }}"
