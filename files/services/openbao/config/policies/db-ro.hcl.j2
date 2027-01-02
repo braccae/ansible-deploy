@@ -1,0 +1,13 @@
+# Least-privilege policy for Authentik group "db-ro" (auth/oidc external
+# group). Allows minting short-lived read-only OCI MySQL credentials.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "{{ openbao_database_mysql_mount | default('database') }}/creds/oci-mysql-ro" {
+  capabilities = ["read"]
+}
