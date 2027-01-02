@@ -1,0 +1,24 @@
+# Least-privilege CI policy for GitHub repository {{ openbao_github_repo.repository }}
+# (auth/{{ openbao_github_oidc_mount | default('jwt-github') }}/role/{{ openbao_github_repo.role }}).
+# No access to cf-access/ is granted to CI workloads.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "kv/data/ci/github/{{ openbao_github_repo.name }}/*" {
+  capabilities = ["read"]
+}
+
+path "kv/metadata/ci/github/{{ openbao_github_repo.name }}/*" {
+  capabilities = ["list", "read"]
+}
+{% if openbao_github_repo.tailscale_role | default('') | length > 0 %}
+
+path "{{ openbao_tailscale_mount | default('tailscale') }}/creds/{{ openbao_github_repo.tailscale_role }}" {
+  capabilities = ["read"]
+}
+{% endif %}

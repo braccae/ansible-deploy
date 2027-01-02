@@ -1,0 +1,121 @@
+---
+# Configures the JWT/OIDC auth method for GitHub Actions (auth/jwt-github/)
+# and data-driven per-repository roles and least-privilege policies.
+#
+# Gated by openbao_github_oidc_configure and requires openbao_token (root or
+# sudo on sys/auth, sys/policies/acl, and auth/<mount>/*).
+#
+# Each repo role binds repository, repository_owner, and event_name (excluding
+# pull_request_target; fork pull_request already receives no OIDC token from
+# GitHub). No CI policy is ever granted access to cf-access/.
+- name: Require GitHub Actions OIDC auth settings
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_github_oidc_mount | default('') | length > 0
+      - openbao_github_oidc_discovery_url | default('') | length > 0
+      - openbao_github_oidc_bound_issuer | default('') | length > 0
+      - openbao_github_oidc_bound_audiences | default([]) | length > 0
+      - openbao_github_ci_repos | default([]) | length > 0
+    fail_msg: >-
+      openbao_github_oidc_configure needs openbao_token,
+      openbao_github_oidc_mount, openbao_github_oidc_discovery_url,
+      openbao_github_oidc_bound_issuer, openbao_github_oidc_bound_audiences,
+      and at least one entry in openbao_github_ci_repos.
+    quiet: true
+  no_log: true
+
+- name: Read auth methods for GitHub Actions OIDC setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_github_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable the GitHub Actions JWT auth method
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - auth
+      - enable
+      - "-path={{ openbao_github_oidc_mount }}"
+      - jwt
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_github_oidc_mount ~ '/') not in (openbao_github_auth_mounts.stdout | from_json)"
+  changed_when: true
+  no_log: true
+
+- name: Read the GitHub Actions JWT auth configuration
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/{{ openbao_github_oidc_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_github_oidc_config
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current GitHub Actions JWT auth configuration
+  ansible.builtin.set_fact:
+    openbao_github_oidc_config_current: >-
+      {{ ((openbao_github_oidc_config.stdout | from_json).data)
+         if openbao_github_oidc_config.rc == 0 else {} }}
+
+- name: Point the GitHub Actions JWT auth method at GitHub OIDC discovery
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/{{ openbao_github_oidc_mount }}/config"
+      - "oidc_discovery_url={{ openbao_github_oidc_discovery_url }}"
+      - "bound_issuer={{ openbao_github_oidc_bound_issuer }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_github_oidc_config.rc != 0 or
+    openbao_github_oidc_config_current.oidc_discovery_url | default('') != openbao_github_oidc_discovery_url or
+    openbao_github_oidc_config_current.bound_issuer | default('') != openbao_github_oidc_bound_issuer
+  changed_when: true
+  no_log: true
+
+- name: Configure each GitHub Actions CI repository role and policy
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-github-ci-repo.yaml
+  loop: "{{ openbao_github_ci_repos }}"
+  loop_control:
+    loop_var: openbao_github_repo
+    label: "{{ openbao_github_repo.repository }}"

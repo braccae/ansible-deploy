@@ -1,0 +1,291 @@
+---
+# Configures the baokeygen-tailscale dynamic secrets engine at tailscale/ and
+# data-driven roles for minting short-lived Tailscale auth keys.
+#
+# Gated by openbao_tailscale_engine_configure and requires openbao_token with
+# sudo capability on sys/mounts and <mount>/*.
+#
+# Upstream Tailscale OAuth credentials are never committed to this repository.
+# Provide them via:
+#   - Ansible vars: openbao_tailscale_client_id, openbao_tailscale_client_secret,
+#     openbao_tailscale_tailnet
+#   - Env vars: OPENBAO_TAILSCALE_CLIENT_ID, OPENBAO_TAILSCALE_CLIENT_SECRET,
+#     OPENBAO_TAILSCALE_TAILNET
+#   - OpenBao KV v2 path (openbao_tailscale_kv_path, default kv/ci/engines/tailscale)
+#     with keys: client_id, client_secret, tailnet
+# When credentials are absent, engine config is skipped gracefully while the
+# mount and roles are still reconciled idempotently.
+- name: Require an OpenBao token for Tailscale secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_tailscale_mount | default('') | length > 0
+      - openbao_tailscale_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_tailscale_engine_configure needs openbao_token,
+      openbao_tailscale_mount, and openbao_tailscale_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for Tailscale setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ts_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for Tailscale setup
+  ansible.builtin.set_fact:
+    openbao_ts_mounts_current: "{{ openbao_ts_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible Tailscale mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_tailscale_mount ~ '/') not in openbao_ts_mounts_current or
+        openbao_ts_mounts_current[openbao_tailscale_mount ~ '/'].type == openbao_tailscale_plugin
+    fail_msg: >-
+      The existing {{ openbao_tailscale_mount }}/ mount is not using plugin
+      {{ openbao_tailscale_plugin }}.
+    quiet: true
+
+- name: Enable the Tailscale secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_tailscale_mount }}"
+      - "{{ openbao_tailscale_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_tailscale_mount ~ '/') not in openbao_ts_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current Tailscale engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_tailscale_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ts_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream Tailscale OAuth credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_tailscale_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ts_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_tailscale_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective Tailscale engine config inputs
+  ansible.builtin.set_fact:
+    openbao_ts_config_current: >-
+      {{ ((openbao_ts_config_current_cmd.stdout | from_json).data)
+         if openbao_ts_config_current_cmd.rc == 0 else {} }}
+    openbao_ts_kv_data: >-
+      {{ ((openbao_ts_kv_cmd.stdout | from_json).data.data)
+         if (openbao_ts_kv_cmd is defined and not (openbao_ts_kv_cmd.skipped | default(false)) and openbao_ts_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective Tailscale credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_ts_effective_client_id: >-
+      {{ openbao_tailscale_client_id
+         | default(lookup('env', 'OPENBAO_TAILSCALE_CLIENT_ID'), true)
+         | default(openbao_ts_kv_data.client_id | default(''), true) }}
+    openbao_ts_effective_client_secret: >-
+      {{ openbao_tailscale_client_secret
+         | default(lookup('env', 'OPENBAO_TAILSCALE_CLIENT_SECRET'), true)
+         | default(openbao_ts_kv_data.client_secret | default(''), true) }}
+    openbao_ts_effective_tailnet: >-
+      {{ openbao_tailscale_tailnet
+         | default(lookup('env', 'OPENBAO_TAILSCALE_TAILNET'), true)
+         | default(openbao_ts_kv_data.tailnet | default(''), true) }}
+    openbao_ts_effective_api_base_url: >-
+      {{ openbao_tailscale_api_base_url | default('https://api.tailscale.com', true) }}
+  no_log: true
+
+- name: Determine whether Tailscale engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_ts_creds_present: >-
+      {{
+        (openbao_ts_effective_client_id | length > 0) and
+        (openbao_ts_effective_client_secret | length > 0) and
+        (openbao_ts_effective_tailnet | length > 0)
+      }}
+    openbao_ts_config_needs_write: >-
+      {{
+        (openbao_tailscale_config_force | default(false) | bool) or
+        openbao_ts_config_current_cmd.rc != 0 or
+        not (openbao_ts_config_current.client_id_set | default(false) | bool) or
+        not (openbao_ts_config_current.client_secret_set | default(false) | bool) or
+        (openbao_ts_config_current.tailnet | default('')) != openbao_ts_effective_tailnet or
+        (openbao_ts_config_current.api_base_url | default('https://api.tailscale.com')) != openbao_ts_effective_api_base_url
+      }}
+  no_log: true
+
+- name: Report skipped Tailscale engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_tailscale_mount }}/config write because upstream
+      Tailscale OAuth credentials (client_id, client_secret, tailnet) are not
+      yet configured via vars, env, or {{ openbao_tailscale_kv_path | default('KV') }}.
+  when:
+    - openbao_ts_config_needs_write | bool
+    - not (openbao_ts_creds_present | bool)
+
+- name: Write the Tailscale secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_tailscale_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'client_id': openbao_ts_effective_client_id,
+          'client_secret': openbao_ts_effective_client_secret,
+          'tailnet': openbao_ts_effective_tailnet
+        }
+        | combine({'api_base_url': openbao_tailscale_api_base_url}
+                  if (openbao_tailscale_api_base_url | default('') | length > 0)
+                  else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_ts_config_needs_write | bool
+    - openbao_ts_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured Tailscale role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_tailscale_mount }}/roles/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_tailscale_roles | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_ts_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each Tailscale role when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_tailscale_mount }}/roles/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'tags': item.item.tags | default(['tag:ci']),
+          'description': item.item.description | default('managed by OpenBao'),
+          'ttl': (item.item.ttl | default('1h')),
+          'max_ttl': (item.item.max_ttl | default('24h')),
+          'ephemeral': (item.item.ephemeral | default(true) | bool),
+          'reusable': (item.item.reusable | default(false) | bool),
+          'preauthorized': (item.item.preauthorized | default(true) | bool)
+        } | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_ts_role_current.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    openbao_ts_role_data: >-
+      {{ ((item.stdout | from_json).data) if item.rc == 0 else {} }}
+  when: >-
+    item.rc != 0 or
+    ((openbao_ts_role_data.tags | default([])) | sort) != ((item.item.tags | default(['tag:ci'])) | sort) or
+    (openbao_ts_role_data.description | default('')) != (item.item.description | default('managed by OpenBao')) or
+    (openbao_ts_role_data.ttl | default(0) | int) != (item.item.ttl_seconds | default(3600) | int) or
+    (openbao_ts_role_data.max_ttl | default(0) | int) != (item.item.max_ttl_seconds | default(86400) | int) or
+    (openbao_ts_role_data.ephemeral | default(true) | bool) != (item.item.ephemeral | default(true) | bool) or
+    (openbao_ts_role_data.reusable | default(false) | bool) != (item.item.reusable | default(false) | bool) or
+    (openbao_ts_role_data.preauthorized | default(true) | bool) != (item.item.preauthorized | default(true) | bool)
+  changed_when: true
+  no_log: true

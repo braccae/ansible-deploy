@@ -1,0 +1,140 @@
+---
+# One GitHub Actions repository -> least-privilege CI policy and JWT role on
+# auth/{{ openbao_github_oidc_mount }}/. Included by configure-github-oidc.yaml
+# with openbao_github_repo set.
+- name: Install the GitHub CI policy definition for {{ openbao_github_repo.repository }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/ci-github-repo.hcl.j2
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_github_repo.policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the installed GitHub CI policy definition for {{ openbao_github_repo.repository }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_github_repo.policy }}.hcl"
+  register: openbao_github_policy_file
+
+- name: Read the current GitHub CI policy for {{ openbao_github_repo.repository }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_github_repo.policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_github_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the GitHub CI policy for {{ openbao_github_repo.repository }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_github_repo.policy }}"
+      - "/openbao/config/policies/{{ openbao_github_repo.policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_github_policy_current.rc != 0 or
+    openbao_github_policy_current.stdout | trim !=
+    openbao_github_policy_file.content | b64decode | trim
+  changed_when: true
+  no_log: true
+
+- name: Install the GitHub JWT role definition for {{ openbao_github_repo.repository }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/jwt-github-role.json
+    dest: "{{ openbao_server_root }}/config/jwt-github-role-{{ openbao_github_repo.role }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the current GitHub JWT role for {{ openbao_github_repo.repository }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/{{ openbao_github_oidc_mount }}/role/{{ openbao_github_repo.role }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_github_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current GitHub JWT role for {{ openbao_github_repo.repository }}
+  ansible.builtin.set_fact:
+    openbao_github_role: >-
+      {{ ((openbao_github_role_current.stdout | from_json).data)
+         if openbao_github_role_current.rc == 0 else {} }}
+    openbao_github_role_expected_audiences: >-
+      {{ openbao_github_repo.bound_audiences | default(openbao_github_oidc_bound_audiences) }}
+    openbao_github_role_expected_events: >-
+      {{ openbao_github_repo.event_names | default(openbao_github_ci_default_events) }}
+    openbao_github_role_expected_user_claim: >-
+      {{ openbao_github_repo.user_claim | default(openbao_github_oidc_user_claim) }}
+    openbao_github_role_expected_ttl: >-
+      {{ openbao_github_repo.token_ttl | default(openbao_github_oidc_token_ttl) | int }}
+    openbao_github_role_expected_max_ttl: >-
+      {{ openbao_github_repo.token_max_ttl | default(openbao_github_oidc_token_max_ttl) | int }}
+
+- name: Write the GitHub JWT role for {{ openbao_github_repo.repository }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/{{ openbao_github_oidc_mount }}/role/{{ openbao_github_repo.role }}"
+      - "@/openbao/config/jwt-github-role-{{ openbao_github_repo.role }}.json"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_github_role_current.rc != 0 or
+    (openbao_github_role.bound_audiences | default([])) != openbao_github_role_expected_audiences or
+    (openbao_github_role.bound_claims | default({})).get('repository', []) != [openbao_github_repo.repository] or
+    (openbao_github_role.bound_claims | default({})).get('repository_owner', []) != [openbao_github_repo.owner] or
+    ((openbao_github_role.bound_claims | default({})).get('event_name', []) | sort) != (openbao_github_role_expected_events | sort) or
+    (openbao_github_role.user_claim | default('')) != openbao_github_role_expected_user_claim or
+    (openbao_github_role.token_policies | default([])) != [openbao_github_repo.policy] or
+    (openbao_github_role.token_ttl | default(0) | int) != (openbao_github_role_expected_ttl | int) or
+    (openbao_github_role.token_max_ttl | default(0) | int) != (openbao_github_role_expected_max_ttl | int) or
+    not (openbao_github_role.token_no_default_policy | default(false))
+  changed_when: true
+  no_log: true
