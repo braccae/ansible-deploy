@@ -24,6 +24,8 @@
 #   openbao_agent_pki_enabled        install the per-host PKI template in the agent
 #   openbao_approle_enroll           ensure agent AppRoles and mint secret IDs when needed
 #   openbao_approle_rotate_secret_ids mint new AppRole secret IDs and deliver them
+#   openbao_cert_auth_configure      configure auth/cert and dedicated client-auth PKI roles
+#   openbao_agent_auth_method        approle (default) or cert (per-host mTLS cutover)
 #
 # Secrets are never playbook variable values: the seal key is a root-only file
 # on the target host (openbao_seal_provision_key_file), the PostgreSQL URL and
@@ -82,6 +84,8 @@
     openbao_tls_cert_file: /openbao/config/tls/server.crt
     openbao_tls_key_file: /openbao/config/tls/server.key
     openbao_tls_ca_file: /openbao/config/tls/ca.crt
+    openbao_tls_require_and_verify_client_cert: false
+    openbao_tls_client_ca_file: ""
     openbao_backup_enabled: false
     openbao_ssh_configure: false
     # KV v2 mount "kv" plus the least-privilege policy used by the Caddy
@@ -453,6 +457,25 @@
     openbao_agent_token_self_policy: openbao-agent-token-self
     openbao_approle_enroll: true
     openbao_approle_rotate_secret_ids: false
+    # Dedicated host mTLS (auth/cert). Disabled by default until live apply.
+    openbao_cert_auth_configure: false
+    openbao_cert_auth_mount: cert
+    openbao_cert_auth_pki_role_prefix: "agent-auth-"
+    openbao_cert_auth_policy_prefix: "openbao-agent-cert-"
+    openbao_cert_auth_domain: agent.homelabb.cc
+    openbao_cert_auth_organizational_unit: openbao-agent
+    # 21d TTL / 30d max_ttl: agent renews at ~2/3 (14d), giving >=7d outage
+    # buffer while stolen disks auto-expire.
+    openbao_cert_auth_pki_ttl: 504h
+    openbao_cert_auth_pki_ttl_seconds: 1814400
+    openbao_cert_auth_pki_max_ttl: 720h
+    openbao_cert_auth_pki_max_ttl_seconds: 2592000
+    openbao_cert_auth_token_ttl: 1h
+    openbao_cert_auth_token_ttl_seconds: 3600
+    openbao_cert_auth_token_max_ttl: 4h
+    openbao_cert_auth_token_max_ttl_seconds: 14400
+    openbao_cert_auth_ca_server_path: "{{ openbao_server_root }}/config/pki-host-cert-auth-ca.pem"
+    openbao_cert_auth_rotate_certs: false
     # Agent layout is set per host in inventory/hosts.yml: "inimage" on the
     # alma-bootc hosts (openbao-agent@host etc.), "container" on ping.
     openbao_agent_inimage_instance: host
@@ -519,6 +542,10 @@
     - name: Enroll OpenBao agent AppRoles
       when: openbao_approle_enroll | default(false) | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/enroll-approle.yaml
+
+    - name: Configure OpenBao cert auth for hosts
+      when: openbao_cert_auth_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cert-auth.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus standalone agent-only hosts (ping, authentik,
@@ -613,6 +640,28 @@
     openbao_script_dir: /etc/openbao/scripts
     openbao_agent_identity_script: "{{ openbao_script_dir }}/openbao-agent-identity.sh"
     openbao_agent_enabled: true
+    openbao_agent_auth_method: approle
+    openbao_agent_cleanup_approle: false
+    openbao_cert_auth_mount: cert
+    openbao_cert_auth_pki_role_prefix: "agent-auth-"
+    openbao_cert_auth_domain: agent.homelabb.cc
+    openbao_agent_cert_auth_role: "{{ inventory_hostname }}"
+    openbao_agent_cert_auth_common_name: "{{ inventory_hostname }}.{{ openbao_cert_auth_domain }}"
+    openbao_agent_cert_auth_issue_path: "{{ openbao_pki_mount }}/issue/{{ openbao_cert_auth_pki_role_prefix }}{{ inventory_hostname }}"
+    openbao_agent_cert_auth_dir: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/cert-auth')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else (openbao_agent_root ~ '/cert-auth') }}
+    openbao_agent_cert_auth_client_cert_file: "{{ openbao_agent_cert_auth_dir }}/client.crt"
+    openbao_agent_cert_auth_client_key_file: "{{ openbao_agent_cert_auth_dir }}/client.key"
+    openbao_agent_cert_auth_bundle_file: "{{ openbao_agent_cert_auth_dir }}/client-bundle.pem"
+    openbao_agent_config_cert_auth_dir: >-
+      {{ (openbao_agent_inimage_state_dir ~ '/cert-auth')
+         if (openbao_agent_layout | default('container')) == 'inimage'
+         else '/openbao/config/cert-auth' }}
+    openbao_agent_config_cert_auth_client_cert_file: "{{ openbao_agent_config_cert_auth_dir }}/client.crt"
+    openbao_agent_config_cert_auth_client_key_file: "{{ openbao_agent_config_cert_auth_dir }}/client.key"
+    openbao_agent_config_cert_auth_bundle_file: "{{ openbao_agent_config_cert_auth_dir }}/client-bundle.pem"
     openbao_agent_pki_enabled: true
     openbao_pki_mount: pki-host
     openbao_pki_host_role_prefix: "host-"

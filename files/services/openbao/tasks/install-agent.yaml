@@ -14,10 +14,18 @@
 #              starts the image units
 #
 # Paths are variables so the layouts share this task graph.
+- name: Refuse an unknown OpenBao agent auth method
+  ansible.builtin.assert:
+    that:
+      - (openbao_agent_auth_method | default('approle')) in ['approle', 'cert']
+    fail_msg: "openbao_agent_auth_method must be 'approle' or 'cert'."
+    quiet: true
+
 - name: Resolve the agent AppRole credentials
   ansible.builtin.set_fact:
     openbao_agent_enrollment: >-
       {{ (hostvars['the-freezer']['openbao_approle_enrollment'] | default({}))[inventory_hostname] | default({}) }}
+  when: (openbao_agent_auth_method | default('approle')) == 'approle'
   no_log: true
 
 - name: Resolve the agent role ID from vaulted vars or server enrollment
@@ -26,6 +34,7 @@
       {{ openbao_agent_role_id | default('') or openbao_agent_enrollment.role_id | default('') }}
     openbao_agent_secret_id_resolved: >-
       {{ openbao_agent_secret_id | default('') or openbao_agent_enrollment.secret_id | default('') }}
+  when: (openbao_agent_auth_method | default('approle')) == 'approle'
   no_log: true
 
 - name: Check for existing AppRole credential files on this host
@@ -34,6 +43,7 @@
   loop:
     - "{{ openbao_agent_role_id_file }}"
     - "{{ openbao_agent_secret_id_file }}"
+  when: (openbao_agent_auth_method | default('approle')) == 'approle'
   register: openbao_agent_existing_credentials
 
 - name: Decide whether the AppRole credentials must be written
@@ -44,6 +54,7 @@
     openbao_agent_has_existing_credentials: >-
       {{ openbao_agent_existing_credentials.results | map(attribute='stat') |
          map(attribute='exists', default=false) | select | list | length == 2 }}
+  when: (openbao_agent_auth_method | default('approle')) == 'approle'
   no_log: true
 
 - name: Require AppRole credentials from enrollment, vaulted vars or existing files
@@ -57,6 +68,48 @@
       {{ openbao_agent_role_id_file }} and {{ openbao_agent_secret_id_file }}
       on the host. Never commit the credentials.
     quiet: true
+  when: (openbao_agent_auth_method | default('approle')) == 'approle'
+
+- name: Resolve the agent cert auth enrollment
+  ansible.builtin.set_fact:
+    openbao_agent_cert_enrollment: >-
+      {{ ((hostvars['openbao']['openbao_cert_auth_enrollment'] | default({}))
+          if (hostvars['openbao']['openbao_cert_auth_enrollment'] is defined)
+          else (hostvars['the-freezer']['openbao_cert_auth_enrollment'] | default({})))[inventory_hostname] | default({}) }}
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
+  no_log: true
+
+- name: Check for existing cert auth credential files on this host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ openbao_agent_cert_auth_client_cert_file }}"
+    - "{{ openbao_agent_cert_auth_client_key_file }}"
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
+  register: openbao_agent_existing_cert_credentials
+
+- name: Decide whether cert auth credentials must be written
+  ansible.builtin.set_fact:
+    openbao_agent_needs_cert_credentials: >-
+      {{ (openbao_agent_cert_enrollment.certificate | default('') | length > 0) and
+         (openbao_agent_cert_enrollment.private_key | default('') | length > 0) }}
+    openbao_agent_has_existing_cert_credentials: >-
+      {{ openbao_agent_existing_cert_credentials.results | map(attribute='stat') |
+         map(attribute='exists', default=false) | select | list | length == 2 }}
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
+  no_log: true
+
+- name: Require cert auth credentials from enrollment or existing files
+  ansible.builtin.assert:
+    that:
+      - openbao_agent_needs_cert_credentials or openbao_agent_has_existing_cert_credentials
+    fail_msg: >-
+      openbao_agent_auth_method=cert needs client credentials: run the server
+      play with openbao_cert_auth_configure enabled, or keep the existing
+      {{ openbao_agent_cert_auth_client_cert_file }} and
+      {{ openbao_agent_cert_auth_client_key_file }} on the host.
+    quiet: true
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
 
 - name: Install the rootless container OpenBao agent
   ansible.builtin.include_tasks: files/services/openbao/tasks/install-agent-container.yaml

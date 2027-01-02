@@ -1,0 +1,139 @@
+---
+# Configures OpenBao auth/cert for dedicated host mTLS authentication.
+#
+# Each agent host receives:
+#   * a dedicated client-auth-only PKI role on pki-host (agent-auth-<host>)
+#     with server_flag=false, client_flag=true, ext_key_usage=ClientAuth,
+#     TTL=504h (21d), max_ttl=720h (30d), distinct CN and OU
+#   * a minimal ACL policy (openbao-agent-cert-<host>) allowing it to renew
+#     only its own agent-auth certificate
+#   * an auth/cert/certs/<host> role pinned to the pki-host intermediate CA,
+#     the host's agent-auth CN, and the agent-auth OU
+#
+# Caddy instances remain on their scoped storage tokens and are untouched.
+# Requires openbao_token (root/sudo, never committed).
+- name: Require an OpenBao token for cert auth
+  ansible.builtin.assert:
+    that:
+      - openbao_cert_auth_configure | default(false) | bool
+      - openbao_token is defined
+      - openbao_token | length > 0
+    fail_msg: "openbao_cert_auth_configure needs openbao_token; never commit it."
+    quiet: true
+  no_log: true
+
+- name: Look up the OpenBao service user for cert auth
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ openbao_user | default('vault') }}"
+  register: openbao_cert_auth_passwd
+
+- name: Remember the OpenBao service user IDs for cert auth
+  ansible.builtin.set_fact:
+    openbao_uid: >-
+      {{ openbao_cert_auth_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][1] }}
+    openbao_gid: >-
+      {{ openbao_cert_auth_passwd.ansible_facts.getent_passwd[openbao_user | default('vault')][2] }}
+
+- name: Read enabled auth methods for cert auth
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, auth, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember enabled auth methods for cert auth
+  ansible.builtin.set_fact:
+    openbao_cert_auth_mounts_current: "{{ openbao_cert_auth_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible cert auth mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_cert_auth_mount ~ '/') not in openbao_cert_auth_mounts_current or
+        openbao_cert_auth_mounts_current[openbao_cert_auth_mount ~ '/'].type == 'cert'
+    fail_msg: "The existing {{ openbao_cert_auth_mount }}/ mount is not a cert auth method."
+    quiet: true
+
+- name: Enable the cert auth mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - auth
+      - enable
+      - "-path={{ openbao_cert_auth_mount }}"
+      - cert
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: (openbao_cert_auth_mount ~ '/') not in openbao_cert_auth_mounts_current
+  changed_when: true
+  no_log: true
+
+- name: Read the pki-host intermediate CA certificate for cert auth
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -field=certificate
+      - "{{ openbao_pki_mount }}/cert/ca"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_ca
+  changed_when: false
+  no_log: true
+
+- name: Require the pki-host intermediate CA certificate
+  ansible.builtin.assert:
+    that:
+      - openbao_cert_auth_ca.stdout | trim | length > 0
+    fail_msg: "Could not read {{ openbao_pki_mount }}/cert/ca; configure host PKI first."
+    quiet: true
+
+- name: Publish the pki-host CA certificate for cert auth role binding
+  ansible.builtin.copy:
+    content: "{{ openbao_cert_auth_ca.stdout | trim }}\n"
+    dest: "{{ openbao_cert_auth_ca_server_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Ensure the OpenBao policy directory exists for cert auth
+  ansible.builtin.file:
+    path: "{{ openbao_server_root }}/config/policies"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Initialise the cert auth enrollment map
+  ansible.builtin.set_fact:
+    openbao_cert_auth_enrollment: {}
+  no_log: true
+
+- name: Configure each OpenBao agent host's cert auth role and PKI identity
+  ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cert-auth-host.yaml
+  loop: "{{ groups['openbao_agent'] }}"
+  loop_control:
+    loop_var: openbao_cert_auth_host
+    label: "{{ openbao_cert_auth_host }}"

@@ -107,6 +107,51 @@
     label: "{{ item.source }}"
   register: openbao_agent_inimage_extra_templates
 
+- name: Ensure the in-image cert auth directory exists
+  ansible.builtin.file:
+    path: "{{ openbao_agent_cert_auth_dir }}"
+    state: directory
+    owner: "{{ openbao_agent_inimage_user }}"
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0700"
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
+
+- name: Install the in-image cert auth renewal template
+  ansible.builtin.template:
+    src: files/services/openbao/config/templates/agent-auth-cert.ctmpl
+    dest: "{{ openbao_agent_inimage_templates_dir }}/agent-auth-cert.ctmpl"
+    owner: root
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0640"
+  when: (openbao_agent_auth_method | default('approle')) == 'cert'
+  register: openbao_agent_inimage_cert_auth_template
+
+- name: Write the in-image cert auth client certificate
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_cert_enrollment.certificate }}\n"
+    dest: "{{ openbao_agent_cert_auth_client_cert_file }}"
+    owner: "{{ openbao_agent_inimage_user }}"
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0600"
+  when:
+    - (openbao_agent_auth_method | default('approle')) == 'cert'
+    - openbao_agent_needs_cert_credentials | default(false) | bool
+  no_log: true
+  register: openbao_agent_inimage_cert_auth_cert_write
+
+- name: Write the in-image cert auth client key
+  ansible.builtin.copy:
+    content: "{{ openbao_agent_cert_enrollment.private_key }}\n"
+    dest: "{{ openbao_agent_cert_auth_client_key_file }}"
+    owner: "{{ openbao_agent_inimage_user }}"
+    group: "{{ openbao_agent_inimage_user }}"
+    mode: "0600"
+  when:
+    - (openbao_agent_auth_method | default('approle')) == 'cert'
+    - openbao_agent_needs_cert_credentials | default(false) | bool
+  no_log: true
+  register: openbao_agent_inimage_cert_auth_key_write
+
 - name: Write the in-image AppRole role ID
   ansible.builtin.copy:
     content: "{{ openbao_agent_role_id_resolved }}"
@@ -114,7 +159,9 @@
     owner: root
     group: "{{ openbao_agent_inimage_user }}"
     mode: "0640"
-  when: openbao_agent_needs_credentials | bool
+  when:
+    - (openbao_agent_auth_method | default('approle')) == 'approle'
+    - openbao_agent_needs_credentials | default(false) | bool
   no_log: true
   register: openbao_agent_role_id_file_write
 
@@ -125,9 +172,22 @@
     owner: root
     group: "{{ openbao_agent_inimage_user }}"
     mode: "0640"
-  when: openbao_agent_needs_credentials | bool
+  when:
+    - (openbao_agent_auth_method | default('approle')) == 'approle'
+    - openbao_agent_needs_credentials | default(false) | bool
   no_log: true
   register: openbao_agent_secret_id_file_write
+
+- name: Remove legacy in-image AppRole credential files after cert auth cutover
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ openbao_agent_role_id_file }}"
+    - "{{ openbao_agent_secret_id_file }}"
+  when:
+    - (openbao_agent_auth_method | default('approle')) == 'cert'
+    - openbao_agent_cleanup_approle | default(false) | bool
 
 - name: Render the in-image OpenBao agent configuration
   ansible.builtin.template:
@@ -255,9 +315,12 @@
          openbao_agent_inimage_ssh_template is changed or
          openbao_agent_inimage_root_template is changed or
          (openbao_agent_inimage_cert_template is defined and openbao_agent_inimage_cert_template is changed) or
+         (openbao_agent_inimage_cert_auth_template is defined and openbao_agent_inimage_cert_auth_template is changed) or
+         (openbao_agent_inimage_cert_auth_cert_write is defined and openbao_agent_inimage_cert_auth_cert_write is changed) or
+         (openbao_agent_inimage_cert_auth_key_write is defined and openbao_agent_inimage_cert_auth_key_write is changed) or
          (openbao_agent_inimage_extra_templates is defined and openbao_agent_inimage_extra_templates is changed) or
-         openbao_agent_role_id_file_write is changed or
-         openbao_agent_secret_id_file_write is changed or
+         (openbao_agent_role_id_file_write is defined and openbao_agent_role_id_file_write is changed) or
+         (openbao_agent_secret_id_file_write is defined and openbao_agent_secret_id_file_write is changed) or
          openbao_agent_inimage_config is changed }}
 
 - name: Enable and start the in-image OpenBao agent

@@ -81,6 +81,13 @@ listener "tcp" {
   tls_cert_file   = "{{ openbao_tls_cert_file }}"
   tls_key_file    = "{{ openbao_tls_key_file }}"
   tls_min_version = "tls13"
+  # Keep client certificates optional so auth/cert mTLS works on :443 and :8200
+  # without rejecting browsers, OIDC, AppRole, or JWT clients.
+  tls_disable_client_certs           = false
+  tls_require_and_verify_client_cert = {{ 'true' if (openbao_tls_require_and_verify_client_cert | default(false) | bool) else 'false' }}
+{% if openbao_tls_client_ca_file | default('') | length > 0 %}
+  tls_client_ca_file = "{{ openbao_tls_client_ca_file }}"
+{% endif %}
 {% endif %}
 }
 {% for extra_addr in openbao_extra_listen_addresses | default([]) %}
@@ -93,6 +100,11 @@ listener "tcp" {
   tls_cert_file   = "{{ openbao_tls_cert_file }}"
   tls_key_file    = "{{ openbao_tls_key_file }}"
   tls_min_version = "tls13"
+  tls_disable_client_certs           = false
+  tls_require_and_verify_client_cert = {{ 'true' if (openbao_tls_require_and_verify_client_cert | default(false) | bool) else 'false' }}
+{% if openbao_tls_client_ca_file | default('') | length > 0 %}
+  tls_client_ca_file = "{{ openbao_tls_client_ca_file }}"
+{% endif %}
 {% endif %}
 }
 {% endfor %}
