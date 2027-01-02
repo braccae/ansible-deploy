@@ -688,10 +688,9 @@
       {{ '5m' if (openbao_agent_layout | default('container')) == 'inimage' else '10m' }}
     openbao_agent_exit_on_retry_failure: >-
       {{ (openbao_agent_layout | default('container')) != 'inimage' }}
-    openbao_agent_ca_cert: >-
-      {{ (openbao_agent_inimage_config_dir ~ '/bootstrap-ca.pem')
-         if (openbao_agent_layout | default('container')) == 'inimage'
-         else '/openbao/config/ca.pem' }}
+    # Leave openbao_agent_ca_cert unset so agents use the system trust store for
+    # the public Let's Encrypt certificate on openbao.homelabb.cc; set it in
+    # inventory/host vars only when connecting through a private CA.
     openbao_agent_container_config_root: /openbao/config
     openbao_agent_container_templates_dir: "{{ openbao_agent_container_config_root }}/templates"
     openbao_agent_container_rendered_dir: "{{ openbao_agent_container_config_root }}/rendered"
@@ -702,7 +701,8 @@
     openbao_script_dir: /etc/openbao/scripts
     openbao_agent_identity_script: "{{ openbao_script_dir }}/openbao-agent-identity.sh"
     openbao_agent_enabled: true
-    openbao_agent_auth_method: approle
+    # Leave openbao_agent_auth_method unset here so per-host inventory/KV vars
+    # can select "cert"; tasks and templates default to "approle".
     openbao_agent_cleanup_approle: false
     openbao_cert_auth_mount: cert
     openbao_cert_auth_pki_role_prefix: "agent-auth-"
