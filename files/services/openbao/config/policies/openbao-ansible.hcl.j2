@@ -15,3 +15,12 @@ path "kv/data/ansible/*" {
 path "kv/metadata/ansible/*" {
   capabilities = ["list", "read", "delete"]
 }
+
+# Deployer-only access to mint and revoke Cloudflare Access service tokens.
+path "{{ openbao_cf_access_mount | default('cf-access') }}/creds/*" {
+  capabilities = ["read"]
+}
+
+path "sys/leases/revoke" {
+  capabilities = ["update"]
+}

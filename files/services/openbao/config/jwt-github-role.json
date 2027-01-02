@@ -1,0 +1,14 @@
+{
+  "role_type": "jwt",
+  "bound_audiences": {{ openbao_github_repo.bound_audiences | default(openbao_github_oidc_bound_audiences) | to_json }},
+  "bound_claims": {
+    "repository": {{ [openbao_github_repo.repository] | to_json }},
+    "repository_owner": {{ [openbao_github_repo.owner] | to_json }},
+    "event_name": {{ openbao_github_repo.event_names | default(openbao_github_ci_default_events) | to_json }}
+  },
+  "user_claim": {{ openbao_github_repo.user_claim | default(openbao_github_oidc_user_claim) | to_json }},
+  "token_policies": {{ [openbao_github_repo.policy] | to_json }},
+  "token_ttl": {{ openbao_github_repo.token_ttl | default(openbao_github_oidc_token_ttl) | int }},
+  "token_max_ttl": {{ openbao_github_repo.token_max_ttl | default(openbao_github_oidc_token_max_ttl) | int }},
+  "token_no_default_policy": true
+}

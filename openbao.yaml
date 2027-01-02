@@ -17,6 +17,9 @@
 #   openbao_identity_groups_configure configure external identity groups and templated policies
 #   openbao_caddy_storage_configure  ensure the kv KV v2 mount and the Caddy storage policy
 #   openbao_database_mysql_configure configure the database/ mount for OCI MySQL HeatWave
+#   openbao_github_oidc_configure    configure JWT/OIDC auth for GitHub Actions (auth/jwt-github/)
+#   openbao_tailscale_engine_configure configure the tailscale/ secrets engine (baokeygen-tailscale)
+#   openbao_cf_access_engine_configure configure the cf-access/ secrets engine (baokeygen-cf-access)
 #   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
 #   openbao_plugins                   external auth plugin OCI images (ldap, radius)
@@ -518,6 +521,78 @@
     # Dedicated host mTLS (auth/cert). Disabled by default until live apply.
     openbao_cert_auth_configure: false
     openbao_cert_auth_mount: cert
+    # GitHub Actions OIDC auth (auth/jwt-github/) and data-driven CI repo roles.
+    # Disabled by default until live apply. pull_request_target is intentionally
+    # omitted from default allowed events; fork pull_request receives no OIDC
+    # token from GitHub.
+    openbao_github_oidc_configure: false
+    openbao_github_oidc_mount: jwt-github
+    openbao_github_oidc_discovery_url: https://token.actions.githubusercontent.com
+    openbao_github_oidc_bound_issuer: https://token.actions.githubusercontent.com
+    openbao_github_oidc_bound_audiences:
+      - https://openbao.homelabb.cc
+    openbao_github_oidc_user_claim: sub
+    # Seconds: 15 minutes and 1 hour.
+    openbao_github_oidc_token_ttl: 900
+    openbao_github_oidc_token_max_ttl: 3600
+    openbao_github_ci_default_events:
+      - push
+      - pull_request
+      - workflow_dispatch
+      - schedule
+      - release
+      - merge_group
+    openbao_github_ci_repos:
+      - name: alma-bootc
+        owner: braccae
+        repository: braccae/alma-bootc
+        role: ci_gh_alma-bootc
+        policy: ci-gh-alma-bootc
+        tailscale_role: ci-gh-alma-bootc
+        tailscale_tags:
+          - "tag:ci"
+        cf_access_role: ci-gh-alma-bootc
+    # Tailscale dynamic secrets engine (plugin baokeygen-tailscale).
+    # Upstream OAuth client credentials (client_id, client_secret, tailnet) are
+    # never committed: provide them via vaulted vars, env vars, or KV.
+    openbao_tailscale_engine_configure: false
+    openbao_tailscale_mount: tailscale
+    openbao_tailscale_plugin: baokeygen-tailscale
+    openbao_tailscale_kv_path: kv/ci/engines/tailscale
+    openbao_tailscale_api_base_url: ""
+    openbao_tailscale_config_force: false
+    openbao_tailscale_roles:
+      - name: ci-gh-alma-bootc
+        tags:
+          - "tag:ci"
+        description: "CI GitHub Actions (braccae/alma-bootc)"
+        ttl: 1h
+        ttl_seconds: 3600
+        max_ttl: 4h
+        max_ttl_seconds: 14400
+        ephemeral: true
+        reusable: false
+        preauthorized: true
+    # Cloudflare Access service token engine (plugin baokeygen-cf-access).
+    # Deployer-only: openbao-ansible.hcl.j2 grants read on cf-access/creds/*
+    # and sys/leases/revoke; NO CI policy gets cf-access/ access.
+    # Upstream credentials (account_id, api_token) are never committed.
+    openbao_cf_access_engine_configure: false
+    openbao_cf_access_mount: cf-access
+    openbao_cf_access_plugin: baokeygen-cf-access
+    openbao_cf_access_kv_path: kv/ci/engines/cf-access
+    openbao_cf_access_api_base_url: ""
+    openbao_cf_access_config_force: false
+    openbao_cf_access_max_lease_ttl: 8760h
+    openbao_cf_access_max_lease_ttl_seconds: 31536000
+    openbao_cf_access_roles:
+      - name: ci-gh-alma-bootc
+        token_name_prefix: ci-gh-alma-bootc
+        ttl: 720h
+        ttl_seconds: 2592000
+        max_ttl: 8760h
+        max_ttl_seconds: 31536000
+        notes: "Deployer-managed Cloudflare Access service token for braccae/alma-bootc"
     openbao_cert_auth_pki_role_prefix: "agent-auth-"
     openbao_cert_auth_policy_prefix: "openbao-agent-cert-"
     openbao_cert_auth_domain: agent.homelabb.cc
@@ -608,6 +683,18 @@
     - name: Configure OpenBao cert auth for hosts
       when: openbao_cert_auth_configure | default(false) | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cert-auth.yaml
+
+    - name: Configure GitHub Actions OIDC authentication and CI repo roles
+      when: openbao_github_oidc_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-github-oidc.yaml
+
+    - name: Configure the OpenBao Tailscale dynamic secrets engine
+      when: openbao_tailscale_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-tailscale-engine.yaml
+
+    - name: Configure the OpenBao Cloudflare Access service token engine
+      when: openbao_cf_access_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cf-access-engine.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus standalone agent-only hosts (ping, authentik,
