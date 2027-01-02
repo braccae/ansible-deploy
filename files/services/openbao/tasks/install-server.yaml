@@ -373,6 +373,34 @@
     - openbao_backup_enabled | default(false) | bool
     - (openbao_storage_backend | default('raft')) == 'raft'
 
+- name: Check whether firewalld is active on the OpenBao server
+  ansible.builtin.command:
+    argv: [systemctl, is-active, firewalld]
+  register: openbao_server_firewalld
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: openbao_configure_firewalld | default(true) | bool
+
+- name: Allow OpenBao API ports from permitted networks in firewalld
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="{{ 'ipv6' if ':' in item.1 else 'ipv4' }}"
+      source address="{{ item.1 }}"
+      port port="{{ item.0 }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: >-
+    {{
+      openbao_firewalld_ports | default([443, 8200])
+      | product(openbao_firewalld_allowed_sources | default([]))
+      | list
+    }}
+  when:
+    - openbao_configure_firewalld | default(true) | bool
+    - openbao_server_firewalld.stdout | default('') == 'active'
+
 - name: Reload the OpenBao user manager
   ansible.builtin.command:
     argv: [systemctl, --user, daemon-reload]

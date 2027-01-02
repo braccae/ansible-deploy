@@ -85,6 +85,16 @@
       - 10.8.10.63:8200
       - 127.0.0.1:8200
     openbao_cluster_listen_address: 10.8.10.63:8201
+    openbao_configure_firewalld: true
+    openbao_firewalld_ports:
+      - 443
+      - 8200
+    openbao_firewalld_allowed_sources:
+      - 10.8.10.0/24
+      - 10.8.255.0/24
+      - 10.64.0.0/24
+      - 10.16.0.0/24
+      - 192.168.16.0/24
     openbao_tls_cert_src: ""
     openbao_tls_key_src: ""
     openbao_tls_ca_src: ""
