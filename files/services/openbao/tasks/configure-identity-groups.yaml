@@ -105,8 +105,8 @@
       - bao
       - policy
       - write
-      - "{{ item.item.name }}"
-      - "/openbao/config/policies/{{ item.item.name }}.hcl"
+      - "{{ item.0.item.name }}"
+      - "/openbao/config/policies/{{ item.0.item.name }}.hcl"
   become: true
   become_user: "{{ openbao_user | default('vault') }}"
   environment:

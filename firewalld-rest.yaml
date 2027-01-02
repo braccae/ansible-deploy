@@ -18,7 +18,7 @@
 # for the network-tools-mcp client is written root-only on the automation host
 # and is never committed, printed or logged.
 - name: OpenBao service PKI and firewalld-rest identities
-  hosts: the-freezer
+  hosts: openbao
   become: true
   vars_files:
     - files/services/openbao/config/firewalld-rest-defaults.yml
