@@ -1,0 +1,352 @@
+---
+# Configures one host's dedicated client-auth-only PKI role, renewal ACL
+# policy, and auth/cert role. When the host is flagged for
+# openbao_agent_auth_method == 'cert' and has no client.crt/client.key yet (or
+# openbao_cert_auth_rotate_certs is true), mints the initial keypair into the
+# in-memory openbao_cert_auth_enrollment map for the fleet play to install.
+- name: Set cert auth identifiers for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_pki_role: "{{ openbao_cert_auth_pki_role_prefix }}{{ openbao_cert_auth_host }}"
+    openbao_cert_auth_policy: "{{ openbao_cert_auth_policy_prefix }}{{ openbao_cert_auth_host }}"
+    openbao_cert_auth_cn: "{{ openbao_cert_auth_host }}.{{ openbao_cert_auth_domain }}"
+    openbao_cert_auth_role_name: "{{ openbao_cert_auth_host }}"
+    openbao_cert_auth_host_pki_policy: "{{ openbao_pki_policy_prefix }}{{ openbao_cert_auth_host }}"
+    openbao_approle_role_name: >-
+      {{ openbao_agent_approle_role_overrides[openbao_cert_auth_host] |
+         default(openbao_agent_approle_role_prefix ~ '-' ~ openbao_cert_auth_host) }}
+    openbao_cert_auth_host_method: >-
+      {{ hostvars[openbao_cert_auth_host].openbao_agent_auth_method | default('approle') }}
+
+- name: Render the cert auth renewal policy for {{ openbao_cert_auth_host }}
+  ansible.builtin.template:
+    src: files/services/openbao/config/policies/agent-cert-auth.hcl.j2
+    dest: "{{ openbao_server_root }}/config/policies/{{ openbao_cert_auth_policy }}.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the rendered cert auth renewal policy for {{ openbao_cert_auth_host }}
+  ansible.builtin.slurp:
+    src: "{{ openbao_server_root }}/config/policies/{{ openbao_cert_auth_policy }}.hcl"
+  register: openbao_cert_auth_policy_file
+
+- name: Read the current cert auth renewal policy for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - read
+      - "{{ openbao_cert_auth_policy }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_policy_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write the cert auth renewal policy for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - policy
+      - write
+      - "{{ openbao_cert_auth_policy }}"
+      - "/openbao/config/policies/{{ openbao_cert_auth_policy }}.hcl"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: >-
+    openbao_cert_auth_policy_current.rc != 0 or
+    (openbao_cert_auth_policy_current.stdout | trim) !=
+    (openbao_cert_auth_policy_file.content | b64decode | trim)
+  changed_when: true
+  no_log: true
+
+- name: Read the current cert auth PKI role for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_pki_mount }}/roles/{{ openbao_cert_auth_pki_role }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_pki_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current cert auth PKI role for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_pki_role_data: >-
+      {{ (openbao_cert_auth_pki_role_current.stdout | from_json).data
+         if openbao_cert_auth_pki_role_current.rc == 0 else {} }}
+
+- name: Decide whether the cert auth PKI role needs updating for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_pki_role_needs_update: >-
+      {{ openbao_cert_auth_pki_role_current.rc != 0 or
+         (openbao_cert_auth_pki_role_data.allowed_domains | default([]) | sort) !=
+           [openbao_cert_auth_cn] or
+         not (openbao_cert_auth_pki_role_data.allow_bare_domains | default(false) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_subdomains | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_glob_domains | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_any_name | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_wildcard_certificates | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_ip_sans | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.allow_localhost | default(true) | bool) or
+         not (openbao_cert_auth_pki_role_data.enforce_hostnames | default(false) | bool) or
+         (openbao_cert_auth_pki_role_data.server_flag | default(true) | bool) or
+         not (openbao_cert_auth_pki_role_data.client_flag | default(false) | bool) or
+         (openbao_cert_auth_pki_role_data.code_signing_flag | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.email_protection_flag | default(true) | bool) or
+         not (openbao_cert_auth_pki_role_data.no_store | default(false) | bool) or
+         (openbao_cert_auth_pki_role_data.generate_lease | default(true) | bool) or
+         (openbao_cert_auth_pki_role_data.key_type | default('')) != 'ec' or
+         (openbao_cert_auth_pki_role_data.key_bits | default(0)) != 256 or
+         (openbao_cert_auth_pki_role_data.key_usage | default([]) | sort) != ['DigitalSignature'] or
+         (openbao_cert_auth_pki_role_data.ext_key_usage | default([]) | sort) != ['ClientAuth'] or
+         (openbao_cert_auth_pki_role_data.ou | default([]) | sort) != [openbao_cert_auth_organizational_unit] or
+         not (openbao_cert_auth_pki_role_data.require_cn | default(false) | bool) or
+         (openbao_cert_auth_pki_role_data.ttl | default(0)) != openbao_cert_auth_pki_ttl_seconds or
+         (openbao_cert_auth_pki_role_data.max_ttl | default(0)) != openbao_cert_auth_pki_max_ttl_seconds }}
+
+- name: Write the client-auth-only PKI role for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_pki_mount }}/roles/{{ openbao_cert_auth_pki_role }}"
+      - "allowed_domains={{ openbao_cert_auth_cn }}"
+      - allow_bare_domains=true
+      - allow_subdomains=false
+      - allow_glob_domains=false
+      - allow_any_name=false
+      - allow_wildcard_certificates=false
+      - allow_ip_sans=false
+      - allow_localhost=false
+      - enforce_hostnames=true
+      - server_flag=false
+      - client_flag=true
+      - code_signing_flag=false
+      - email_protection_flag=false
+      - key_type=ec
+      - key_bits=256
+      - key_usage=DigitalSignature
+      - ext_key_usage=ClientAuth
+      - "ou={{ openbao_cert_auth_organizational_unit }}"
+      - no_store=true
+      - generate_lease=false
+      - require_cn=true
+      - "ttl={{ openbao_cert_auth_pki_ttl }}"
+      - "max_ttl={{ openbao_cert_auth_pki_max_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_cert_auth_pki_role_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Read existing AppRole policies to preserve on {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/approle/role/{{ openbao_approle_role_name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_approle
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Compute desired cert auth token policies for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_policies_desired: >-
+      {{ ((((openbao_cert_auth_approle.stdout | from_json).data.token_policies | default([]))
+            if openbao_cert_auth_approle.rc == 0 else [])
+          + [openbao_agent_token_self_policy | default('openbao-agent-token-self'),
+             'openbao-agent-ssh-ca',
+             openbao_cert_auth_host_pki_policy,
+             openbao_cert_auth_policy]
+          + (hostvars[openbao_cert_auth_host].openbao_cert_auth_extra_policies | default([])))
+         | unique | sort | list }}
+
+- name: Read the current auth/cert role for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "auth/{{ openbao_cert_auth_mount }}/certs/{{ openbao_cert_auth_role_name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Remember the current auth/cert role for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_role_data: >-
+      {{ (openbao_cert_auth_role_current.stdout | from_json).data
+         if openbao_cert_auth_role_current.rc == 0 else {} }}
+
+- name: Decide whether the auth/cert role needs updating for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_role_needs_update: >-
+      {{ openbao_cert_auth_role_current.rc != 0 or
+         ((openbao_cert_auth_role_data.certificate | default('') | trim) !=
+          (openbao_cert_auth_ca.stdout | trim)) or
+         ((openbao_cert_auth_role_data.allowed_common_names | default([]) | sort) !=
+          [openbao_cert_auth_cn]) or
+         ((openbao_cert_auth_role_data.allowed_organizational_units | default([]) | sort) !=
+          [openbao_cert_auth_organizational_unit]) or
+         ((openbao_cert_auth_role_data.token_policies | default([]) | sort) !=
+          openbao_cert_auth_policies_desired) or
+         not (openbao_cert_auth_role_data.token_no_default_policy | default(false) | bool) or
+         (openbao_cert_auth_role_data.token_ttl | default(0)) != openbao_cert_auth_token_ttl_seconds or
+         (openbao_cert_auth_role_data.token_max_ttl | default(0)) != openbao_cert_auth_token_max_ttl_seconds }}
+
+- name: Write the auth/cert role for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "auth/{{ openbao_cert_auth_mount }}/certs/{{ openbao_cert_auth_role_name }}"
+      - "certificate=@/openbao/config/{{ openbao_cert_auth_ca_server_path | basename }}"
+      - "allowed_common_names={{ openbao_cert_auth_cn }}"
+      - "allowed_organizational_units={{ openbao_cert_auth_organizational_unit }}"
+      - "token_policies={{ openbao_cert_auth_policies_desired | join(',') }}"
+      - token_no_default_policy=true
+      - "token_ttl={{ openbao_cert_auth_token_ttl }}"
+      - "token_max_ttl={{ openbao_cert_auth_token_max_ttl }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: openbao_cert_auth_role_needs_update | bool
+  changed_when: true
+  no_log: true
+
+- name: Resolve the cert auth directory for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_host_dir: >-
+      {{ (('/var/lib/openbao/' ~
+           (hostvars[openbao_cert_auth_host].openbao_agent_inimage_instance |
+            default(openbao_agent_inimage_instance | default('host'))) ~ '/cert-auth')
+          if (hostvars[openbao_cert_auth_host].openbao_agent_layout | default('container')) == 'inimage'
+          else ((hostvars[openbao_cert_auth_host].openbao_user_home |
+                 default(openbao_user_home | default('/var/lib/vault'))) ~ '/openbao-agent/cert-auth')) }}
+  when: openbao_cert_auth_host_method == 'cert'
+
+- name: Check for existing cert auth files on {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - test
+      - -s
+      - "{{ openbao_cert_auth_host_dir }}/client.crt"
+      - -a
+      - -s
+      - "{{ openbao_cert_auth_host_dir }}/client.key"
+  delegate_to: "{{ openbao_cert_auth_host }}"
+  become: true
+  register: openbao_cert_auth_existing_files
+  changed_when: false
+  failed_when: false
+  when: openbao_cert_auth_host_method == 'cert'
+
+- name: Mint initial client-auth certificate for {{ openbao_cert_auth_host }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - -format=json
+      - "{{ openbao_pki_mount }}/issue/{{ openbao_cert_auth_pki_role }}"
+      - "common_name={{ openbao_cert_auth_cn }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cert_auth_issued
+  when:
+    - openbao_cert_auth_host_method == 'cert'
+    - >-
+      (openbao_cert_auth_rotate_certs | default(false) | bool) or
+      openbao_cert_auth_existing_files.rc != 0
+  changed_when: true
+  no_log: true
+
+- name: Record the cert auth enrollment for {{ openbao_cert_auth_host }}
+  ansible.builtin.set_fact:
+    openbao_cert_auth_enrollment: >-
+      {{ openbao_cert_auth_enrollment | combine({openbao_cert_auth_host: {
+           'role': openbao_cert_auth_role_name,
+           'common_name': openbao_cert_auth_cn,
+           'certificate': (openbao_cert_auth_issued.stdout | from_json).data.certificate,
+           'private_key': (openbao_cert_auth_issued.stdout | from_json).data.private_key,
+           'issuing_ca': (openbao_cert_auth_issued.stdout | from_json).data.issuing_ca | default('')
+         }}) }}
+  when:
+    - openbao_cert_auth_host_method == 'cert'
+    - openbao_cert_auth_issued is changed
+  no_log: true

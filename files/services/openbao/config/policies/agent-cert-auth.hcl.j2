@@ -1,0 +1,5 @@
+# Minimal policy for one host's OpenBao agent client-auth certificate.
+# It may only issue/renew its own dedicated agent-auth role on pki-host.
+path "{{ openbao_pki_mount }}/issue/{{ openbao_cert_auth_pki_role }}" {
+  capabilities = ["update"]
+}

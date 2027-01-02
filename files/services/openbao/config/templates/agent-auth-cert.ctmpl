@@ -1,0 +1,8 @@
+{% raw %}{{- with pkiCert "{% endraw %}{{ openbao_agent_cert_auth_issue_path }}{% raw %}" "common_name={% endraw %}{{ openbao_agent_cert_auth_common_name }}{% raw %}" -}}
+{{ .Cert }}
+{{ .Key }}
+{% endraw %}{% if (openbao_agent_layout | default('container')) == 'inimage' %}{% raw %}{{- .Key | writeToFile "{% endraw %}{{ openbao_agent_config_cert_auth_client_key_file }}{% raw %}" "{% endraw %}{{ openbao_agent_inimage_user }}{% raw %}" "{% endraw %}{{ openbao_agent_inimage_user }}{% raw %}" "0600" -}}
+{{- .Cert | writeToFile "{% endraw %}{{ openbao_agent_config_cert_auth_client_cert_file }}{% raw %}" "{% endraw %}{{ openbao_agent_inimage_user }}{% raw %}" "{% endraw %}{{ openbao_agent_inimage_user }}{% raw %}" "0600" -}}{% endraw %}{% else %}{% raw %}{{- .Key | writeToFile "{% endraw %}{{ openbao_agent_config_cert_auth_client_key_file }}{% raw %}" "0" "0" "0600" -}}
+{{- .Cert | writeToFile "{% endraw %}{{ openbao_agent_config_cert_auth_client_cert_file }}{% raw %}" "0" "0" "0600" -}}{% endraw %}{% endif %}{% raw %}
+{{- end -}}
+{% endraw %}

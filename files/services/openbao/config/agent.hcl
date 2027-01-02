@@ -1,7 +1,8 @@
 # OpenBao agent configuration, rendered by Ansible.
 #
-# The agent authenticates with AppRole, renews its token and renders
-# templates. It never holds unseal keys and cannot administer the server.
+# The agent authenticates with AppRole (default) or dedicated client mTLS
+# (openbao_agent_auth_method = "cert"), renews its token and renders templates.
+# It never holds unseal keys and cannot administer the server.
 #
 # Paths are variables so the same template serves both layouts:
 #   container  rootless Podman quadlet under the vault user (defaults below
@@ -36,6 +37,20 @@ vault {
 }
 
 auto_auth {
+{% if (openbao_agent_auth_method | default('approle')) == 'cert' %}
+  method "cert" {
+    mount_path = "auth/{{ openbao_cert_auth_mount | default('cert') }}"
+    config = {
+      name        = "{{ openbao_agent_cert_auth_role | default(inventory_hostname) }}"
+      client_cert = "{{ openbao_agent_config_cert_auth_client_cert_file }}"
+      client_key  = "{{ openbao_agent_config_cert_auth_client_key_file }}"
+{% if openbao_agent_ca_cert is defined and openbao_agent_ca_cert %}
+      ca_cert     = "{{ openbao_agent_ca_cert }}"
+{% endif %}
+      reload      = true
+    }
+  }
+{% else %}
   method "approle" {
     mount_path = "auth/approle"
     config = {
@@ -44,6 +59,7 @@ auto_auth {
       remove_secret_id_file_after_reading = false
     }
   }
+{% endif %}
 {% if openbao_agent_config_token_file %}
   sink "file" {
     config = {
@@ -60,6 +76,17 @@ template_config {
 
 # One template per secret this host consumes. Add a matching path block to
 # config/policies/agent-ssh-ca.hcl (or a per-service policy) for each one.
+{% if (openbao_agent_auth_method | default('approle')) == 'cert' %}
+# Dedicated client-auth-only mTLS certificate auto-renewal. The bundle file
+# is pkiCert's cache (0600); the template also writes client.crt and client.key
+# (0600) so auto_auth method "cert" with reload = true picks up renewals.
+template {
+  source      = "{{ openbao_agent_config_templates_dir }}/agent-auth-cert.ctmpl"
+  destination = "{{ openbao_agent_config_cert_auth_bundle_file }}"
+  perms       = "0600"
+  backup      = false
+}
+{% endif %}
 template {
   source      = "{{ openbao_agent_config_templates_dir }}/ssh-user-ca.ctmpl"
   destination = "{{ openbao_agent_config_rendered_dir }}/ssh-user-ca.pub"
