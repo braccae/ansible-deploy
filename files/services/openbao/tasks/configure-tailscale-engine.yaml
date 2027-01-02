@@ -11,7 +11,7 @@
 #     openbao_tailscale_tailnet
 #   - Env vars: OPENBAO_TAILSCALE_CLIENT_ID, OPENBAO_TAILSCALE_CLIENT_SECRET,
 #     OPENBAO_TAILSCALE_TAILNET
-#   - OpenBao KV v2 path (openbao_tailscale_kv_path, default kv/ci/engines/tailscale)
+#   - OpenBao KV v2 path (openbao_tailscale_kv_path, default kv/engines/tailscale)
 #     with keys: client_id, client_secret, tailnet
 # When credentials are absent, engine config is skipped gracefully while the
 # mount and roles are still reconciled idempotently.
