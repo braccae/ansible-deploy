@@ -1,0 +1,280 @@
+---
+# Configures the vault-cloudflare-secret-engine plugin at cloudflare/ for
+# short-lived Cloudflare API tokens (account- and/or user-context).
+#
+# Gated by openbao_cloudflare_engine_configure and requires openbao_token with
+# sudo capability on sys/mounts and <mount>/*.
+#
+# Upstream Cloudflare parent API token credentials are never committed to this
+# repository. Provide them via:
+#   - Ansible vars: openbao_cloudflare_account_id, openbao_cloudflare_api_token,
+#     openbao_cloudflare_user_api_token
+#   - Env vars: OPENBAO_CLOUDFLARE_ACCOUNT_ID, OPENBAO_CLOUDFLARE_API_TOKEN,
+#     OPENBAO_CLOUDFLARE_USER_API_TOKEN
+#   - OpenBao KV v2 path (openbao_cloudflare_kv_path, default kv/engines/cloudflare)
+#     with keys: cloudflare_account_id + cloudflare_api_token (account context)
+#     and/or cloudflare_user_api_token (user context).
+# When credentials are absent, engine config is skipped gracefully while the
+# mount and roles are still reconciled idempotently.
+- name: Require an OpenBao token for Cloudflare secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_cloudflare_mount | default('') | length > 0
+      - openbao_cloudflare_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_cloudflare_engine_configure needs openbao_token,
+      openbao_cloudflare_mount, and openbao_cloudflare_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for Cloudflare setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cf_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for Cloudflare setup
+  ansible.builtin.set_fact:
+    openbao_cf_mounts_current: "{{ openbao_cf_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible Cloudflare mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_cloudflare_mount ~ '/') not in openbao_cf_mounts_current or
+        openbao_cf_mounts_current[openbao_cloudflare_mount ~ '/'].type == openbao_cloudflare_plugin
+    fail_msg: >-
+      The existing {{ openbao_cloudflare_mount }}/ mount is not using plugin
+      {{ openbao_cloudflare_plugin }}.
+    quiet: true
+
+- name: Enable the Cloudflare secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_cloudflare_mount }}"
+      - "{{ openbao_cloudflare_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_cloudflare_mount ~ '/') not in openbao_cf_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current Cloudflare engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_cloudflare_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cf_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream Cloudflare credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_cloudflare_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_cf_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_cloudflare_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective Cloudflare engine config inputs
+  ansible.builtin.set_fact:
+    openbao_cf_config_current: >-
+      {{ ((openbao_cf_config_current_cmd.stdout | from_json).data)
+         if openbao_cf_config_current_cmd.rc == 0 else {} }}
+    openbao_cf_kv_data: >-
+      {{ ((openbao_cf_kv_cmd.stdout | from_json).data.data)
+         if (openbao_cf_kv_cmd is defined and not (openbao_cf_kv_cmd.skipped | default(false)) and openbao_cf_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective Cloudflare credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_cf_effective_account_id: >-
+      {{ openbao_cloudflare_account_id
+         | default(lookup('env', 'OPENBAO_CLOUDFLARE_ACCOUNT_ID'), true)
+         | default(openbao_cf_kv_data.cloudflare_account_id | default(''), true) }}
+    openbao_cf_effective_api_token: >-
+      {{ openbao_cloudflare_api_token
+         | default(lookup('env', 'OPENBAO_CLOUDFLARE_API_TOKEN'), true)
+         | default(openbao_cf_kv_data.cloudflare_api_token | default(''), true) }}
+    openbao_cf_effective_user_api_token: >-
+      {{ openbao_cloudflare_user_api_token
+         | default(lookup('env', 'OPENBAO_CLOUDFLARE_USER_API_TOKEN'), true)
+         | default(openbao_cf_kv_data.cloudflare_user_api_token | default(''), true) }}
+  no_log: true
+
+- name: Determine whether Cloudflare engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_cf_account_present: >-
+      {{
+        (openbao_cf_effective_account_id | length > 0) and
+        (openbao_cf_effective_api_token | length > 0)
+      }}
+    openbao_cf_user_present: "{{ openbao_cf_effective_user_api_token | length > 0 }}"
+  no_log: true
+
+- name: Compute Cloudflare engine config write flags
+  ansible.builtin.set_fact:
+    openbao_cf_creds_present: "{{ (openbao_cf_account_present | bool) or (openbao_cf_user_present | bool) }}"
+    openbao_cf_config_needs_write: >-
+      {{
+        (openbao_cloudflare_config_force | default(false) | bool) or
+        openbao_cf_config_current_cmd.rc != 0 or
+        ((openbao_cf_account_present | bool) and (
+          (openbao_cf_config_current.cloudflare_account_id | default('')) != openbao_cf_effective_account_id or
+          (openbao_cf_config_current.cloudflare_api_token | default('')) | length == 0
+        )) or
+        ((openbao_cf_user_present | bool) and (
+          (openbao_cf_config_current.cloudflare_user_api_token | default('')) | length == 0
+        )) or
+        (openbao_cf_config_current.ttl | default(0) | int) != (openbao_cloudflare_default_ttl_seconds | default(3600) | int) or
+        (openbao_cf_config_current.max_ttl | default(0) | int) != (openbao_cloudflare_max_ttl_seconds | default(86400) | int)
+      }}
+  no_log: true
+
+- name: Report skipped Cloudflare engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_cloudflare_mount }}/config write because upstream
+      Cloudflare credentials (cloudflare_account_id + cloudflare_api_token
+      and/or cloudflare_user_api_token) are not yet configured via vars, env,
+      or {{ openbao_cloudflare_kv_path | default('KV') }}.
+  when:
+    - openbao_cf_config_needs_write | bool
+    - not (openbao_cf_creds_present | bool)
+
+- name: Write the Cloudflare secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_cloudflare_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'ttl': (openbao_cloudflare_default_ttl | default('1h')),
+          'max_ttl': (openbao_cloudflare_max_ttl | default('24h'))
+        }
+        | combine({'cloudflare_account_id': openbao_cf_effective_account_id,
+                   'cloudflare_api_token': openbao_cf_effective_api_token}
+                  if (openbao_cf_account_present | bool) else {})
+        | combine({'cloudflare_user_api_token': openbao_cf_effective_user_api_token}
+                  if (openbao_cf_user_present | bool) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_cf_config_needs_write | bool
+    - openbao_cf_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured Cloudflare role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_cloudflare_mount }}/role/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_cloudflare_roles | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_cf_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each Cloudflare role when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_cloudflare_mount }}/role/{{ item.item.name }}"
+      - "-"
+    stdin: "{{ item.item.payload | to_json }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_cf_role_current.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0 or (item.item.force | default(false) | bool)
+  changed_when: true
+  no_log: true

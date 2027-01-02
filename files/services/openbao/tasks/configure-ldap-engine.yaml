@@ -1,0 +1,295 @@
+---
+# Configures the openbao-plugin-secrets-ldap secrets engine at ldap/ and
+# optional data-driven static roles.
+#
+# Gated by openbao_ldap_engine_configure and requires openbao_token with sudo
+# capability on sys/mounts and <mount>/*.
+#
+# Upstream LDAP bind credentials are never committed to this repository.
+# Provide them via:
+#   - Ansible vars: openbao_ldap_engine_url, openbao_ldap_engine_binddn,
+#     openbao_ldap_engine_bindpass
+#   - Env vars: OPENBAO_LDAP_ENGINE_URL, OPENBAO_LDAP_ENGINE_BINDDN,
+#     OPENBAO_LDAP_ENGINE_BINDPASS
+#   - OpenBao KV v2 path (openbao_ldap_engine_kv_path, default kv/engines/ldap)
+#     with keys: binddn, bindpass (optional: url, userdn, userattr, schema,
+#     certificate)
+# When credentials are absent, engine config is skipped gracefully while the
+# mount and static roles are still reconciled idempotently.
+- name: Require an OpenBao token for LDAP secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_ldap_engine_mount | default('') | length > 0
+      - openbao_ldap_engine_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_ldap_engine_configure needs openbao_token,
+      openbao_ldap_engine_mount, and openbao_ldap_engine_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for LDAP setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ldaps_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for LDAP setup
+  ansible.builtin.set_fact:
+    openbao_ldaps_mounts_current: "{{ openbao_ldaps_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible LDAP secrets mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_ldap_engine_mount ~ '/') not in openbao_ldaps_mounts_current or
+        openbao_ldaps_mounts_current[openbao_ldap_engine_mount ~ '/'].type == openbao_ldap_engine_plugin
+    fail_msg: >-
+      The existing {{ openbao_ldap_engine_mount }}/ mount is not using plugin
+      {{ openbao_ldap_engine_plugin }}.
+    quiet: true
+
+- name: Enable the LDAP secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_ldap_engine_mount }}"
+      - "{{ openbao_ldap_engine_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_ldap_engine_mount ~ '/') not in openbao_ldaps_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current LDAP secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_ldap_engine_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ldaps_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream LDAP bind credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_ldap_engine_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_ldaps_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_ldap_engine_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective LDAP secrets engine config inputs
+  ansible.builtin.set_fact:
+    openbao_ldaps_config_current: >-
+      {{ ((openbao_ldaps_config_current_cmd.stdout | from_json).data)
+         if openbao_ldaps_config_current_cmd.rc == 0 else {} }}
+    openbao_ldaps_kv_data: >-
+      {{ ((openbao_ldaps_kv_cmd.stdout | from_json).data.data)
+         if (openbao_ldaps_kv_cmd is defined and not (openbao_ldaps_kv_cmd.skipped | default(false)) and openbao_ldaps_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective LDAP secrets engine credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_ldaps_effective_url: >-
+      {{ openbao_ldap_engine_url
+         | default(lookup('env', 'OPENBAO_LDAP_ENGINE_URL'), true)
+         | default(openbao_ldaps_kv_data.url | default(''), true) }}
+    openbao_ldaps_effective_binddn: >-
+      {{ openbao_ldap_engine_binddn
+         | default(lookup('env', 'OPENBAO_LDAP_ENGINE_BINDDN'), true)
+         | default(openbao_ldaps_kv_data.binddn | default(''), true) }}
+    openbao_ldaps_effective_bindpass: >-
+      {{ openbao_ldap_engine_bindpass
+         | default(lookup('env', 'OPENBAO_LDAP_ENGINE_BINDPASS'), true)
+         | default(openbao_ldaps_kv_data.bindpass | default(''), true) }}
+    openbao_ldaps_effective_userdn: >-
+      {{ openbao_ldap_engine_userdn
+         | default(openbao_ldaps_kv_data.userdn | default(''), true) }}
+    openbao_ldaps_effective_userattr: >-
+      {{ openbao_ldap_engine_userattr
+         | default(openbao_ldaps_kv_data.userattr | default('cn'), true) }}
+    openbao_ldaps_effective_schema: >-
+      {{ openbao_ldap_engine_schema
+         | default(openbao_ldaps_kv_data.schema | default('openldap'), true) }}
+  no_log: true
+
+- name: Determine whether LDAP secrets engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_ldaps_creds_present: >-
+      {{
+        (openbao_ldaps_effective_url | length > 0) and
+        (openbao_ldaps_effective_binddn | length > 0) and
+        (openbao_ldaps_effective_bindpass | length > 0)
+      }}
+    openbao_ldaps_config_needs_write: >-
+      {{
+        (openbao_ldap_engine_config_force | default(false) | bool) or
+        openbao_ldaps_config_current_cmd.rc != 0 or
+        (openbao_ldaps_config_current.url | default('')) != openbao_ldaps_effective_url or
+        (openbao_ldaps_config_current.binddn | default('')) != openbao_ldaps_effective_binddn or
+        (openbao_ldaps_config_current.schema | default('')) != openbao_ldaps_effective_schema
+      }}
+  no_log: true
+
+- name: Report skipped LDAP secrets engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_ldap_engine_mount }}/config write because upstream
+      LDAP bind credentials (url, binddn, bindpass) are not yet configured via
+      vars, env, or {{ openbao_ldap_engine_kv_path | default('KV') }}.
+  when:
+    - openbao_ldaps_config_needs_write | bool
+    - not (openbao_ldaps_creds_present | bool)
+
+- name: Write the LDAP secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_ldap_engine_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'url': openbao_ldaps_effective_url,
+          'binddn': openbao_ldaps_effective_binddn,
+          'bindpass': openbao_ldaps_effective_bindpass,
+          'schema': openbao_ldaps_effective_schema,
+          'userattr': openbao_ldaps_effective_userattr
+        }
+        | combine({'userdn': openbao_ldaps_effective_userdn}
+                  if (openbao_ldaps_effective_userdn | length > 0) else {})
+        | combine({'certificate': openbao_ldaps_kv_data.certificate}
+                  if (openbao_ldaps_kv_data.certificate | default('') | length > 0) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_ldaps_config_needs_write | bool
+    - openbao_ldaps_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured LDAP static role
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_ldap_engine_mount }}/static-role/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_ldap_engine_static_roles | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_ldaps_role_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each LDAP static role when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_ldap_engine_mount }}/static-role/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'username': item.item.username,
+          'rotation_period': (item.item.rotation_period | default('24h'))
+        }
+        | combine({'dn': item.item.dn}
+                  if (item.item.dn | default('') | length > 0) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_ldaps_role_current.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    openbao_ldaps_role_data: >-
+      {{ ((item.stdout | from_json).data) if item.rc == 0 else {} }}
+  when: >-
+    item.rc != 0 or
+    (openbao_ldaps_role_data.username | default('')) != (item.item.username | default('')) or
+    (openbao_ldaps_role_data.dn | default('')) != (item.item.dn | default('')) or
+    (openbao_ldaps_role_data.rotation_period | default(0) | int) != (item.item.rotation_period_seconds | default(86400) | int)
+  changed_when: true
+  no_log: true

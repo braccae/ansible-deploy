@@ -1,0 +1,50 @@
+# Least-privilege policy for the n8n Cloudflare Access GitHub secret rotator
+# (Authentik M2M service account on auth/jwt-authentik/, role "n8n-cf-access-rotator").
+#
+# OpenBao lease constraint: a cf-access/creds/<role> lease is automatically
+# revoked when its parent OpenBao token expires. This policy grants
+# auth/token/create-orphan so n8n mints a long-lived orphan token (744h / 31d)
+# and requests cf-access/creds/<role> under THAT orphan token, allowing the
+# 720h Cloudflare Access service token to outlive n8n's short-lived login token.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
+
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+
+path "auth/token/create-orphan" {
+  capabilities = ["update"]
+}
+
+path "auth/token/revoke-accessor" {
+  capabilities = ["update"]
+}
+
+path "{{ openbao_cf_access_mount | default('cf-access') }}/creds/*" {
+  capabilities = ["read"]
+}
+
+path "sys/leases/revoke" {
+  capabilities = ["update"]
+}
+
+# martinbaillie/vault-plugin-secrets-github allows READ, CREATE, and UPDATE
+# on github/token (ad-hoc) and github/token/<permissionset>.
+path "{{ openbao_github_mount | default('github') }}/token" {
+  capabilities = ["create", "read", "update"]
+}
+
+path "{{ openbao_github_mount | default('github') }}/token/*" {
+  capabilities = ["create", "read", "update"]
+}
+
+# State tracking for active Cloudflare Access leases per target repo.
+path "kv/data/ansible/cf_access_leases/*" {
+  capabilities = ["create", "read", "update", "delete", "list"]
+}
+
+path "kv/metadata/ansible/cf_access_leases/*" {
+  capabilities = ["create", "read", "update", "delete", "list"]
+}

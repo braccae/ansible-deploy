@@ -1,0 +1,291 @@
+---
+# Configures the martinbaillie/vault-plugin-secrets-github secrets engine at
+# github/ and data-driven server-side permission sets for scoped short-lived
+# GitHub App installation tokens.
+#
+# Gated by openbao_github_engine_configure and requires openbao_token with
+# sudo capability on sys/mounts and <mount>/*.
+#
+# Upstream GitHub App credentials are never committed to this repository.
+# Provide them via:
+#   - Ansible vars: openbao_github_app_id, openbao_github_prv_key
+#   - Env vars: OPENBAO_GITHUB_APP_ID, OPENBAO_GITHUB_PRV_KEY
+#   - OpenBao KV v2 path (openbao_github_kv_path, default kv/engines/github)
+#     with keys: app_id, prv_key (optional: base_url, exclude_repository_metadata)
+# When credentials are absent, engine config is skipped gracefully while the
+# mount and permission sets are still reconciled idempotently.
+- name: Require an OpenBao token for GitHub secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_github_mount | default('') | length > 0
+      - openbao_github_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_github_engine_configure needs openbao_token,
+      openbao_github_mount, and openbao_github_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for GitHub setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gh_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for GitHub setup
+  ansible.builtin.set_fact:
+    openbao_gh_mounts_current: "{{ openbao_gh_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible GitHub mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_github_mount ~ '/') not in openbao_gh_mounts_current or
+        openbao_gh_mounts_current[openbao_github_mount ~ '/'].type == openbao_github_plugin
+    fail_msg: >-
+      The existing {{ openbao_github_mount }}/ mount is not using plugin
+      {{ openbao_github_plugin }}.
+    quiet: true
+
+- name: Enable the GitHub secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_github_mount }}"
+      - "{{ openbao_github_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_github_mount ~ '/') not in openbao_gh_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current GitHub engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_github_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gh_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream GitHub App credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_github_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gh_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_github_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective GitHub engine config inputs
+  ansible.builtin.set_fact:
+    openbao_gh_config_current: >-
+      {{ ((openbao_gh_config_current_cmd.stdout | from_json).data)
+         if openbao_gh_config_current_cmd.rc == 0 else {} }}
+    openbao_gh_kv_data: >-
+      {{ ((openbao_gh_kv_cmd.stdout | from_json).data.data)
+         if (openbao_gh_kv_cmd is defined and not (openbao_gh_kv_cmd.skipped | default(false)) and openbao_gh_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective GitHub App credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_gh_effective_app_id: >-
+      {{ openbao_github_app_id
+         | default(lookup('env', 'OPENBAO_GITHUB_APP_ID'), true)
+         | default(openbao_gh_kv_data.app_id | default(''), true) | string }}
+    openbao_gh_effective_prv_key: >-
+      {{ openbao_github_prv_key
+         | default(lookup('env', 'OPENBAO_GITHUB_PRV_KEY'), true)
+         | default(openbao_gh_kv_data.prv_key | default(''), true) }}
+    openbao_gh_effective_base_url: >-
+      {{ openbao_github_base_url
+         | default(openbao_gh_kv_data.base_url | default('https://api.github.com'), true) }}
+    openbao_gh_effective_exclude_repo_metadata: >-
+      {{ openbao_github_exclude_repository_metadata
+         | default(openbao_gh_kv_data.exclude_repository_metadata | default(false)) | bool }}
+  no_log: true
+
+- name: Determine whether GitHub engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_gh_creds_present: >-
+      {{
+        (openbao_gh_effective_app_id | length > 0) and
+        (openbao_gh_effective_prv_key | length > 0)
+      }}
+    openbao_gh_config_needs_write: >-
+      {{
+        (openbao_github_config_force | default(false) | bool) or
+        openbao_gh_config_current_cmd.rc != 0 or
+        (openbao_gh_config_current.prv_key | default('')) != '<configured>' or
+        (openbao_gh_config_current.app_id | default(0) | int) != (openbao_gh_effective_app_id | int) or
+        (openbao_gh_config_current.base_url | default('https://api.github.com')) != openbao_gh_effective_base_url or
+        (openbao_gh_config_current.exclude_repository_metadata | default(false) | bool) != (openbao_gh_effective_exclude_repo_metadata | bool)
+      }}
+  no_log: true
+
+- name: Report skipped GitHub engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_github_mount }}/config write because upstream GitHub
+      App credentials (app_id, prv_key) are not yet configured via vars, env,
+      or {{ openbao_github_kv_path | default('KV') }}.
+  when:
+    - openbao_gh_config_needs_write | bool
+    - not (openbao_gh_creds_present | bool)
+
+- name: Write the GitHub secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_github_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'app_id': (openbao_gh_effective_app_id | int),
+          'prv_key': openbao_gh_effective_prv_key,
+          'exclude_repository_metadata': (openbao_gh_effective_exclude_repo_metadata | bool)
+        }
+        | combine({'base_url': openbao_github_base_url}
+                  if (openbao_github_base_url | default('') | length > 0)
+                  else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_gh_config_needs_write | bool
+    - openbao_gh_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured GitHub permission set
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_github_mount }}/permissionset/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_github_permission_sets | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_gh_ps_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each GitHub permission set when missing or drifted
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_github_mount }}/permissionset/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {}
+        | combine({'installation_id': (item.item.installation_id | int)}
+                  if (item.item.installation_id is defined) else {})
+        | combine({'org_name': item.item.org_name}
+                  if (item.item.org_name | default('') | length > 0) else {})
+        | combine({'repositories': item.item.repositories}
+                  if (item.item.repositories | default([]) | length > 0) else {})
+        | combine({'repository_ids': item.item.repository_ids}
+                  if (item.item.repository_ids | default([]) | length > 0) else {})
+        | combine({'permissions': item.item.permissions}
+                  if (item.item.permissions | default({}) | length > 0) else {})
+        | combine({'skip_inaccessible_repositories': (item.item.skip_inaccessible_repositories | bool)}
+                  if (item.item.skip_inaccessible_repositories is defined) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_gh_ps_current.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  vars:
+    openbao_gh_ps_data: >-
+      {{ ((item.stdout | from_json).data) if item.rc == 0 else {} }}
+  when: >-
+    item.rc != 0 or
+    (openbao_gh_ps_data.org_name | default('')) != (item.item.org_name | default('')) or
+    (openbao_gh_ps_data.installation_id | default(0) | int) != (item.item.installation_id | default(0) | int) or
+    ((openbao_gh_ps_data.repositories | default([])) | sort) != ((item.item.repositories | default([])) | sort) or
+    (openbao_gh_ps_data.permissions | default({})) != (item.item.permissions | default({}))
+  changed_when: true
+  no_log: true

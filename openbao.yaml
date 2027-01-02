@@ -21,6 +21,11 @@
 #   openbao_github_oidc_configure    configure JWT/OIDC auth for GitHub Actions (auth/jwt-github/)
 #   openbao_tailscale_engine_configure configure the tailscale/ secrets engine (baokeygen-tailscale)
 #   openbao_cf_access_engine_configure configure the cf-access/ secrets engine (baokeygen-cf-access)
+#   openbao_github_engine_configure    configure the github/ secrets engine (vault-plugin-secrets-github)
+#   openbao_b2_engine_configure        configure the b2/ secrets engine (baokeygen-b2)
+#   openbao_cloudflare_engine_configure configure the cloudflare/ secrets engine (vault-cloudflare-secret-engine)
+#   openbao_gcp_engine_configure       configure the gcp/ secrets engine (openbao-plugin-secrets-gcp)
+#   openbao_ldap_engine_configure      configure the ldap/ secrets engine (openbao-plugin-secrets-ldap)
 #   openbao_authentik_ldap_configure configure LDAP auth through Authentik's LDAP outpost
 #   openbao_authentik_radius_configure configure RADIUS auth through Authentik's RADIUS outpost
 #   openbao_plugins                   external auth plugin OCI images (ldap, radius)
@@ -341,6 +346,10 @@
       - name: openbao-ldap
         sub: openbao-ldap
         policy: openbao-authentik-openbao-ldap
+      - name: n8n-cf-access-rotator
+        sub: n8n-cf-access-rotator
+        policy: n8n-cf-access-rotator
+        policy_template: n8n-cf-access-rotator.hcl.j2
     # External identity groups and templated ACL policies bound to auth/oidc/
     # and auth/jwt-authentik/. Existing inline token_policies are kept during
     # transition until group policies are verified live.
@@ -613,6 +622,62 @@
         max_ttl: 8760h
         max_ttl_seconds: 31536000
         notes: "Deployer-managed Cloudflare Access service token for braccae/alma-bootc"
+    # GitHub App dynamic token engine (plugin vault-plugin-secrets-github v2.4.0).
+    # Upstream GitHub App credentials (app_id, prv_key) are never committed.
+    openbao_github_engine_configure: false
+    openbao_github_mount: github
+    openbao_github_plugin: github
+    openbao_github_kv_path: kv/engines/github
+    openbao_github_base_url: ""
+    openbao_github_exclude_repository_metadata: false
+    openbao_github_config_force: false
+    openbao_github_permission_sets: []
+    # Backblaze B2 dynamic application key engine (plugin baokeygen-b2 v0.1.0).
+    # Upstream base key credentials (application_key_id, application_key) are never committed.
+    openbao_b2_engine_configure: false
+    openbao_b2_mount: b2
+    openbao_b2_plugin: baokeygen-b2
+    openbao_b2_kv_path: kv/engines/b2
+    openbao_b2_api_base_url: ""
+    openbao_b2_config_force: false
+    openbao_b2_roles: []
+    # Cloudflare API token engine (plugin vault-cloudflare-secret-engine v1.3.1).
+    # Upstream credentials (cloudflare_account_id + cloudflare_api_token and/or
+    # cloudflare_user_api_token) are never committed.
+    openbao_cloudflare_engine_configure: false
+    openbao_cloudflare_mount: cloudflare
+    openbao_cloudflare_plugin: cloudflare
+    openbao_cloudflare_kv_path: kv/engines/cloudflare
+    openbao_cloudflare_default_ttl: 1h
+    openbao_cloudflare_default_ttl_seconds: 3600
+    openbao_cloudflare_max_ttl: 24h
+    openbao_cloudflare_max_ttl_seconds: 86400
+    openbao_cloudflare_config_force: false
+    openbao_cloudflare_roles: []
+    # GCP dynamic secrets engine (plugin openbao-plugin-secrets-gcp v0.23.2).
+    # Upstream service account JSON (credentials) is never committed.
+    openbao_gcp_engine_configure: false
+    openbao_gcp_mount: gcp
+    openbao_gcp_plugin: gcp
+    openbao_gcp_kv_path: kv/engines/gcp
+    openbao_gcp_ttl: 3600
+    openbao_gcp_max_ttl: 86400
+    openbao_gcp_config_force: false
+    openbao_gcp_rolesets: []
+    # LDAP dynamic/static secrets engine (plugin openbao-plugin-secrets-ldap v0.1.1).
+    # Upstream bind credentials (url, binddn, bindpass) are never committed.
+    openbao_ldap_engine_configure: false
+    openbao_ldap_engine_mount: ldap
+    openbao_ldap_engine_plugin: ldap
+    openbao_ldap_engine_kv_path: kv/engines/ldap
+    openbao_ldap_engine_url: ""
+    openbao_ldap_engine_binddn: ""
+    openbao_ldap_engine_bindpass: ""
+    openbao_ldap_engine_userdn: ""
+    openbao_ldap_engine_userattr: cn
+    openbao_ldap_engine_schema: openldap
+    openbao_ldap_engine_config_force: false
+    openbao_ldap_engine_static_roles: []
     openbao_cert_auth_pki_role_prefix: "agent-auth-"
     openbao_cert_auth_policy_prefix: "openbao-agent-cert-"
     openbao_cert_auth_domain: agent.homelabb.cc
@@ -719,6 +784,26 @@
     - name: Configure the OpenBao Cloudflare Access service token engine
       when: openbao_cf_access_engine_configure | default(false) | bool
       ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cf-access-engine.yaml
+
+    - name: Configure the OpenBao GitHub secrets engine
+      when: openbao_github_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-github-engine.yaml
+
+    - name: Configure the OpenBao Backblaze B2 secrets engine
+      when: openbao_b2_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-b2-engine.yaml
+
+    - name: Configure the OpenBao Cloudflare API token secrets engine
+      when: openbao_cloudflare_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-cloudflare-engine.yaml
+
+    - name: Configure the OpenBao GCP secrets engine
+      when: openbao_gcp_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-gcp-engine.yaml
+
+    - name: Configure the OpenBao LDAP secrets engine
+      when: openbao_ldap_engine_configure | default(false) | bool
+      ansible.builtin.include_tasks: files/services/openbao/tasks/configure-ldap-engine.yaml
 
 - name: OpenBao agent (fleet)
   # openbao_agent is init plus standalone agent-only hosts (ping, authentik,

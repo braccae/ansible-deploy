@@ -1,0 +1,262 @@
+---
+# Configures the openbao-plugin-secrets-gcp dynamic secrets engine at gcp/ and
+# optional data-driven rolesets and static accounts.
+#
+# Gated by openbao_gcp_engine_configure and requires openbao_token with sudo
+# capability on sys/mounts and <mount>/*.
+#
+# Upstream GCP service account JSON credentials are never committed to this
+# repository. Provide them via:
+#   - Ansible var: openbao_gcp_credentials (raw JSON string)
+#   - Env var: OPENBAO_GCP_CREDENTIALS
+#   - OpenBao KV v2 path (openbao_gcp_kv_path, default kv/engines/gcp)
+#     with key: credentials (optional: ttl, max_ttl)
+# When credentials are absent, engine config is skipped gracefully while the
+# mount is still enabled idempotently.
+- name: Require an OpenBao token for GCP secrets engine setup
+  ansible.builtin.assert:
+    that:
+      - openbao_token is defined
+      - openbao_token | length > 0
+      - openbao_gcp_mount | default('') | length > 0
+      - openbao_gcp_plugin | default('') | length > 0
+    fail_msg: >-
+      openbao_gcp_engine_configure needs openbao_token,
+      openbao_gcp_mount, and openbao_gcp_plugin.
+    quiet: true
+  no_log: true
+
+- name: Read the mounted secrets engines for GCP setup
+  ansible.builtin.command:
+    argv: [podman, exec, -e, BAO_TOKEN, openbao, bao, secrets, list, -format=json]
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gcp_mounts
+  changed_when: false
+  no_log: true
+
+- name: Remember the current secrets engines for GCP setup
+  ansible.builtin.set_fact:
+    openbao_gcp_mounts_current: "{{ openbao_gcp_mounts.stdout | from_json }}"
+
+- name: Refuse to reuse an incompatible GCP mount
+  ansible.builtin.assert:
+    that:
+      - >-
+        (openbao_gcp_mount ~ '/') not in openbao_gcp_mounts_current or
+        openbao_gcp_mounts_current[openbao_gcp_mount ~ '/'].type == openbao_gcp_plugin
+    fail_msg: >-
+      The existing {{ openbao_gcp_mount }}/ mount is not using plugin
+      {{ openbao_gcp_plugin }}.
+    quiet: true
+
+- name: Enable the GCP secrets engine mount
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - secrets
+      - enable
+      - "-path={{ openbao_gcp_mount }}"
+      - "{{ openbao_gcp_plugin }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when: "(openbao_gcp_mount ~ '/') not in openbao_gcp_mounts_current"
+  changed_when: true
+  no_log: true
+
+- name: Read the current GCP engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_gcp_mount }}/config"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gcp_config_current_cmd
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Read upstream GCP credentials from OpenBao KV when present
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - kv
+      - get
+      - -format=json
+      - "{{ openbao_gcp_kv_path }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  register: openbao_gcp_kv_cmd
+  changed_when: false
+  failed_when: false
+  when: openbao_gcp_kv_path | default('') | length > 0
+  no_log: true
+
+- name: Resolve effective GCP engine config inputs
+  ansible.builtin.set_fact:
+    openbao_gcp_config_current: >-
+      {{ ((openbao_gcp_config_current_cmd.stdout | from_json).data)
+         if openbao_gcp_config_current_cmd.rc == 0 else {} }}
+    openbao_gcp_kv_data: >-
+      {{ ((openbao_gcp_kv_cmd.stdout | from_json).data.data)
+         if (openbao_gcp_kv_cmd is defined and not (openbao_gcp_kv_cmd.skipped | default(false)) and openbao_gcp_kv_cmd.rc == 0)
+         else {} }}
+  no_log: true
+
+- name: Compute effective GCP credentials and write decision
+  ansible.builtin.set_fact:
+    openbao_gcp_effective_credentials: >-
+      {{ openbao_gcp_credentials
+         | default(lookup('env', 'OPENBAO_GCP_CREDENTIALS'), true)
+         | default(openbao_gcp_kv_data.credentials | default(''), true) }}
+    openbao_gcp_effective_ttl: >-
+      {{ openbao_gcp_ttl
+         | default(openbao_gcp_kv_data.ttl | default(3600), true) | int }}
+    openbao_gcp_effective_max_ttl: >-
+      {{ openbao_gcp_max_ttl
+         | default(openbao_gcp_kv_data.max_ttl | default(86400), true) | int }}
+  no_log: true
+
+- name: Determine whether GCP engine config can and should be written
+  ansible.builtin.set_fact:
+    openbao_gcp_creds_present: "{{ openbao_gcp_effective_credentials | length > 0 }}"
+    openbao_gcp_config_needs_write: >-
+      {{
+        (openbao_gcp_config_force | default(false) | bool) or
+        openbao_gcp_config_current_cmd.rc != 0 or
+        (openbao_gcp_config_current.ttl | default(0) | int) != (openbao_gcp_effective_ttl | int) or
+        (openbao_gcp_config_current.max_ttl | default(0) | int) != (openbao_gcp_effective_max_ttl | int)
+      }}
+  no_log: true
+
+- name: Report skipped GCP engine config when upstream credentials are absent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping {{ openbao_gcp_mount }}/config write because upstream GCP
+      service account credentials (credentials) are not yet configured via
+      vars, env, or {{ openbao_gcp_kv_path | default('KV') }}.
+  when:
+    - openbao_gcp_config_needs_write | bool
+    - not (openbao_gcp_creds_present | bool)
+
+- name: Write the GCP secrets engine config
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_gcp_mount }}/config"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'credentials': openbao_gcp_effective_credentials,
+          'ttl': (openbao_gcp_effective_ttl | int),
+          'max_ttl': (openbao_gcp_effective_max_ttl | int)
+        } | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  when:
+    - openbao_gcp_config_needs_write | bool
+    - openbao_gcp_creds_present | bool
+  changed_when: true
+  no_log: true
+
+- name: Read each configured GCP roleset
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - read
+      - -format=json
+      - "{{ openbao_gcp_mount }}/roleset/{{ item.name }}"
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_gcp_rolesets | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_gcp_roleset_current
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Write each GCP roleset when missing or forced
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - -i
+      - -e
+      - BAO_TOKEN
+      - openbao
+      - bao
+      - write
+      - "{{ openbao_gcp_mount }}/roleset/{{ item.item.name }}"
+      - "-"
+    stdin: >-
+      {{
+        {
+          'project': item.item.project,
+          'secret_type': item.item.secret_type | default('access_token'),
+          'bindings': item.item.bindings
+        }
+        | combine({'token_scopes': item.item.token_scopes}
+                  if (item.item.token_scopes | default([]) | length > 0) else {})
+        | to_json
+      }}
+  become: true
+  become_user: "{{ openbao_user | default('vault') }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ openbao_uid }}"
+    BAO_TOKEN: "{{ openbao_token }}"
+  loop: "{{ openbao_gcp_roleset_current.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0 or (item.item.force | default(false) | bool)
+  changed_when: true
+  no_log: true

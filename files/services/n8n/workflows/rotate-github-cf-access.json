@@ -1,0 +1,737 @@
+{
+  "name": "Rotate GitHub CF Access Service Tokens",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 21
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 21 Days",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Target GitHub repositories and their corresponding OpenBao cf-access roles.\nconst repos = [\n  {\n    owner: 'braccae',\n    repo: 'alma-bootc',\n    cf_access_role: 'ci-gh-alma-bootc',\n    github_permissions: { secrets: 'write' }\n  }\n];\n\nreturn repos.map(r => ({ json: r }));"
+      },
+      "id": "target-repos",
+      "name": "Target Repositories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://auth.homelabb.cc/application/o/token/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "client_credentials"
+            },
+            {
+              "name": "client_id",
+              "value": "TZYw195ldkNjfJfO7hCkEPUVytaQ5VT68PL9Zp2W"
+            },
+            {
+              "name": "scope",
+              "value": "openid"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "authentik-m2m-token",
+      "name": "Authentik M2M Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        320
+      ],
+      "notes": "Configure HTTP Basic Auth credential with Authentik service account username=n8n-cf-access-rotator and its app password."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/jwt-authentik/login",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ role: 'n8n-cf-access-rotator', jwt: $json.access_token }) }}",
+        "options": {}
+      },
+      "id": "openbao-login",
+      "name": "OpenBao JWT Login",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/token/create-orphan",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ policies: ['n8n-cf-access-rotator'], ttl: '744h', renewable: false, display_name: 'cf-access-gh-rotator' }) }}",
+        "options": {}
+      },
+      "id": "create-orphan-token",
+      "name": "Create 744h Orphan Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        320
+      ],
+      "notes": "CRITICAL: cf-access/creds/<role> leases are revoked when their parent OpenBao token expires. Requesting creds under this 744h orphan token ensures the 720h CF Access token survives after the 15m login token expires."
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop-repos",
+      "name": "Loop Over Repos",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1300,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://openbao.homelabb.cc/v1/kv/data/ansible/cf_access_leases/github/{{ $('Loop Over Repos').item.json.repo }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "read-prev-lease",
+      "name": "Read Previous Lease KV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://openbao.homelabb.cc/v1/cf-access/creds/{{ $('Loop Over Repos').item.json.cf_access_role }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('Create 744h Orphan Token').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "mint-cf-access-token",
+      "name": "Mint 720h CF Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/github/token",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ org_name: $('Loop Over Repos').item.json.owner, repositories: [$('Loop Over Repos').item.json.repo], permissions: $('Loop Over Repos').item.json.github_permissions }) }}",
+        "options": {}
+      },
+      "id": "mint-github-token",
+      "name": "Mint GitHub App Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/public-key",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-github-pubkey",
+      "name": "Get Repo Actions Public Key",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2260,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "const crypto = require('crypto');\n\n// --- Pure-JS BLAKE2b (RFC 7693) using BigInt for exact 64-bit arithmetic ---\nconst BLAKE2B_IV = [\n  0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn,\n  0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,\n  0x510e527fade682d1n, 0x9b05688c2b3e6c1fn,\n  0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n,\n];\nconst BLAKE2B_SIGMA = [\n  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],\n  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],\n  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],\n  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],\n  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],\n  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],\n  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],\n  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],\n  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],\n  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],\n  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],\n  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],\n];\nconst MASK64 = 0xffffffffffffffffn;\nconst rotr64 = (x, n) => ((x >> BigInt(n)) | (x << BigInt(64 - n))) & MASK64;\n\nfunction blake2b(input, outlen) {\n  const h = BLAKE2B_IV.slice();\n  h[0] ^= 0x01010000n ^ BigInt(outlen);\n  const v = new Array(16);\n  const m = new Array(16);\n\n  function compress(block, t, last) {\n    for (let i = 0; i < 8; i++) {\n      v[i] = h[i];\n      v[i + 8] = BLAKE2B_IV[i];\n    }\n    v[12] ^= BigInt(t) & MASK64;\n    v[13] ^= BigInt(t) >> 64n;\n    if (last) v[14] ^= MASK64;\n    for (let i = 0; i < 16; i++) {\n      let x = 0n;\n      for (let j = 7; j >= 0; j--) x = (x << 8n) | BigInt(block[i * 8 + j]);\n      m[i] = x;\n    }\n    function G(a, b, c, d, x, y) {\n      v[a] = (v[a] + v[b] + x) & MASK64;\n      v[d] = rotr64(v[d] ^ v[a], 32);\n      v[c] = (v[c] + v[d]) & MASK64;\n      v[b] = rotr64(v[b] ^ v[c], 24);\n      v[a] = (v[a] + v[b] + y) & MASK64;\n      v[d] = rotr64(v[d] ^ v[a], 16);\n      v[c] = (v[c] + v[d]) & MASK64;\n      v[b] = rotr64(v[b] ^ v[c], 63);\n    }\n    for (let r = 0; r < 12; r++) {\n      const s = BLAKE2B_SIGMA[r];\n      G(0, 4, 8, 12, m[s[0]], m[s[1]]);\n      G(1, 5, 9, 13, m[s[2]], m[s[3]]);\n      G(2, 6, 10, 14, m[s[4]], m[s[5]]);\n      G(3, 7, 11, 15, m[s[6]], m[s[7]]);\n      G(0, 5, 10, 15, m[s[8]], m[s[9]]);\n      G(1, 6, 11, 12, m[s[10]], m[s[11]]);\n      G(2, 7, 8, 13, m[s[12]], m[s[13]]);\n      G(3, 4, 9, 14, m[s[14]], m[s[15]]);\n    }\n    for (let i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];\n  }\n\n  let offset = 0;\n  let t = 0;\n  while (input.length - offset > 128) {\n    t += 128;\n    compress(input.subarray(offset, offset + 128), t, false);\n    offset += 128;\n  }\n  const lastBlock = new Uint8Array(128);\n  const rem = input.length - offset;\n  lastBlock.set(input.subarray(offset));\n  t += rem;\n  compress(lastBlock, t, true);\n\n  const out = new Uint8Array(outlen);\n  for (let i = 0; i < outlen; i++) {\n    out[i] = Number((h[i >> 3] >> BigInt((i & 7) * 8)) & 0xffn);\n  }\n  return out;\n}\n\n// --- Pure-JS Salsa20 / HSalsa20 (NaCl spec) ---\nconst rotl32 = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;\nconst load32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;\nconst store32 = (b, o, v) => {\n  b[o] = v & 0xff;\n  b[o + 1] = (v >>> 8) & 0xff;\n  b[o + 2] = (v >>> 16) & 0xff;\n  b[o + 3] = (v >>> 24) & 0xff;\n};\nconst SIGMA = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];\n\nfunction salsa20Core(state, isHSalsa) {\n  const x = new Uint32Array(state);\n  for (let i = 0; i < 10; i++) {\n    x[4] ^= rotl32((x[0] + x[12]) >>> 0, 7);\n    x[8] ^= rotl32((x[4] + x[0]) >>> 0, 9);\n    x[12] ^= rotl32((x[8] + x[4]) >>> 0, 13);\n    x[0] ^= rotl32((x[12] + x[8]) >>> 0, 18);\n    x[9] ^= rotl32((x[5] + x[1]) >>> 0, 7);\n    x[13] ^= rotl32((x[9] + x[5]) >>> 0, 9);\n    x[1] ^= rotl32((x[13] + x[9]) >>> 0, 13);\n    x[5] ^= rotl32((x[1] + x[13]) >>> 0, 18);\n    x[14] ^= rotl32((x[10] + x[6]) >>> 0, 7);\n    x[2] ^= rotl32((x[14] + x[10]) >>> 0, 9);\n    x[6] ^= rotl32((x[2] + x[14]) >>> 0, 13);\n    x[10] ^= rotl32((x[6] + x[2]) >>> 0, 18);\n    x[3] ^= rotl32((x[15] + x[11]) >>> 0, 7);\n    x[7] ^= rotl32((x[3] + x[15]) >>> 0, 9);\n    x[11] ^= rotl32((x[7] + x[3]) >>> 0, 13);\n    x[15] ^= rotl32((x[11] + x[7]) >>> 0, 18);\n\n    x[1] ^= rotl32((x[0] + x[3]) >>> 0, 7);\n    x[2] ^= rotl32((x[1] + x[0]) >>> 0, 9);\n    x[3] ^= rotl32((x[2] + x[1]) >>> 0, 13);\n    x[0] ^= rotl32((x[3] + x[2]) >>> 0, 18);\n    x[6] ^= rotl32((x[5] + x[4]) >>> 0, 7);\n    x[7] ^= rotl32((x[6] + x[5]) >>> 0, 9);\n    x[4] ^= rotl32((x[7] + x[6]) >>> 0, 13);\n    x[5] ^= rotl32((x[4] + x[7]) >>> 0, 18);\n    x[11] ^= rotl32((x[10] + x[9]) >>> 0, 7);\n    x[8] ^= rotl32((x[11] + x[10]) >>> 0, 9);\n    x[9] ^= rotl32((x[8] + x[11]) >>> 0, 13);\n    x[10] ^= rotl32((x[9] + x[8]) >>> 0, 18);\n    x[12] ^= rotl32((x[15] + x[14]) >>> 0, 7);\n    x[13] ^= rotl32((x[12] + x[15]) >>> 0, 9);\n    x[14] ^= rotl32((x[13] + x[12]) >>> 0, 13);\n    x[15] ^= rotl32((x[14] + x[13]) >>> 0, 18);\n  }\n  if (isHSalsa) {\n    const out = new Uint8Array(32);\n    const idx = [0, 5, 10, 15, 6, 7, 8, 9];\n    for (let i = 0; i < 8; i++) store32(out, i * 4, x[idx[i]]);\n    return out;\n  }\n  const out = new Uint8Array(64);\n  for (let i = 0; i < 16; i++) store32(out, i * 4, (x[i] + state[i]) >>> 0);\n  return out;\n}\n\nfunction hsalsa20(key, nonce16) {\n  const s = new Uint32Array([\n    SIGMA[0], load32(key, 0), load32(key, 4), load32(key, 8),\n    load32(key, 12), SIGMA[1], load32(nonce16, 0), load32(nonce16, 4),\n    load32(nonce16, 8), load32(nonce16, 12), SIGMA[2], load32(key, 16),\n    load32(key, 20), load32(key, 24), load32(key, 28), SIGMA[3],\n  ]);\n  return salsa20Core(s, true);\n}\n\nfunction xsalsa20Xor(key, nonce24, input) {\n  const subk = hsalsa20(key, nonce24.subarray(0, 16));\n  const out = new Uint8Array(input.length);\n  const s = new Uint32Array([\n    SIGMA[0], load32(subk, 0), load32(subk, 4), load32(subk, 8),\n    load32(subk, 12), SIGMA[1], load32(nonce24, 16), load32(nonce24, 20),\n    0, 0, SIGMA[2], load32(subk, 16),\n    load32(subk, 20), load32(subk, 24), load32(subk, 28), SIGMA[3],\n  ]);\n  for (let off = 0; off < input.length; off += 64) {\n    const block = salsa20Core(s, false);\n    const n = Math.min(64, input.length - off);\n    for (let i = 0; i < n; i++) out[off + i] = input[off + i] ^ block[i];\n    s[8] = (s[8] + 1) >>> 0;\n    if (s[8] === 0) s[9] = (s[9] + 1) >>> 0;\n  }\n  return out;\n}\n\n// --- Pure-JS Poly1305 using BigInt (exact mod 2^130 - 5) ---\nconst POLY_P = (1n << 130n) - 5n;\nconst POLY_R_CLAMP = 0x0ffffffc0ffffffc0ffffffc0fffffffn;\nfunction bytesToLeBigInt(b) {\n  let n = 0n;\n  for (let i = b.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(b[i]);\n  return n;\n}\nfunction poly1305(msg, key32) {\n  const r = bytesToLeBigInt(key32.subarray(0, 16)) & POLY_R_CLAMP;\n  const s = bytesToLeBigInt(key32.subarray(16, 32));\n  let acc = 0n;\n  for (let off = 0; off < msg.length; off += 16) {\n    const chunk = msg.subarray(off, Math.min(off + 16, msg.length));\n    const n = bytesToLeBigInt(chunk) | (1n << BigInt(chunk.length * 8));\n    acc = ((acc + n) * r) % POLY_P;\n  }\n  acc = (acc + s) & ((1n << 128n) - 1n);\n  const tag = new Uint8Array(16);\n  for (let i = 0; i < 16; i++) tag[i] = Number((acc >> BigInt(i * 8)) & 0xffn);\n  return tag;\n}\n\nfunction secretbox(msg, nonce24, key32) {\n  const padded = new Uint8Array(32 + msg.length);\n  padded.set(msg, 32);\n  const stream = xsalsa20Xor(key32, nonce24, padded);\n  const polyKey = stream.subarray(0, 32);\n  const ct = stream.subarray(32);\n  const tag = poly1305(ct, polyKey);\n  const out = new Uint8Array(16 + ct.length);\n  out.set(tag, 0);\n  out.set(ct, 16);\n  return out;\n}\n\nfunction secretboxOpen(box, nonce24, key32) {\n  if (box.length < 16) return null;\n  const tag = box.subarray(0, 16);\n  const ct = box.subarray(16);\n  const polyKey = xsalsa20Xor(key32, nonce24, new Uint8Array(32));\n  const expected = poly1305(ct, polyKey);\n  let diff = 0;\n  for (let i = 0; i < 16; i++) diff |= tag[i] ^ expected[i];\n  if (diff !== 0) return null;\n  const padded = new Uint8Array(32 + ct.length);\n  padded.set(ct, 32);\n  return xsalsa20Xor(key32, nonce24, padded).subarray(32);\n}\n\n// --- Node built-in X25519 helpers (SPKI/PKCS8 DER wrappers) ---\nconst X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');\nconst X25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b656e04220420', 'hex');\n\nfunction x25519SharedSecret(privRaw32, pubRaw32) {\n  const privKey = crypto.createPrivateKey({\n    key: Buffer.concat([X25519_PKCS8_PREFIX, Buffer.from(privRaw32)]),\n    format: 'der', type: 'pkcs8',\n  });\n  const pubKey = crypto.createPublicKey({\n    key: Buffer.concat([X25519_SPKI_PREFIX, Buffer.from(pubRaw32)]),\n    format: 'der', type: 'spki',\n  });\n  return new Uint8Array(crypto.diffieHellman({ privateKey: privKey, publicKey: pubKey }));\n}\n\nfunction cryptoBoxSeal(msg, recipientPk) {\n  const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');\n  const epk = new Uint8Array(publicKey.export({ format: 'der', type: 'spki' }).subarray(12));\n  const esk = new Uint8Array(privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(16));\n  const shared = x25519SharedSecret(esk, recipientPk);\n  const key = hsalsa20(shared, new Uint8Array(16));\n  const nonceInput = new Uint8Array(64);\n  nonceInput.set(epk, 0);\n  nonceInput.set(recipientPk, 32);\n  const nonce = blake2b(nonceInput, 24);\n  const boxed = secretbox(msg, nonce, key);\n  const out = new Uint8Array(32 + boxed.length);\n  out.set(epk, 0);\n  out.set(boxed, 32);\n  return out;\n}\n\nconst pubKeyData = $('Get Repo Actions Public Key').item.json;\nconst cfData = $('Mint 720h CF Access Token').item.json.data;\nconst recipientPk = new Uint8Array(Buffer.from(pubKeyData.key, 'base64'));\n\nconst encryptSecret = (value) =>\n  Buffer.from(cryptoBoxSeal(Buffer.from(value, 'utf8'), recipientPk)).toString('base64');\n\nreturn [{\n  json: {\n    key_id: pubKeyData.key_id,\n    encrypted_client_id: encryptSecret(cfData.client_id),\n    encrypted_client_secret: encryptSecret(cfData.client_secret),\n  }\n}];"
+      },
+      "id": "encrypt-secrets",
+      "name": "Encrypt Secrets (Pure-JS SealedBox)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2500,
+        320
+      ],
+      "notes": "Zero external npm/runner dependencies: uses Node built-in crypto for X25519 and pure-JS BLAKE2b-192, HSalsa20, XSalsa20, and Poly1305."
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/CF_ACCESS_CLIENT_ID",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ encrypted_value: $('Encrypt Secrets (Pure-JS SealedBox)').item.json.encrypted_client_id, key_id: $('Encrypt Secrets (Pure-JS SealedBox)').item.json.key_id }) }}",
+        "options": {}
+      },
+      "id": "put-client-id",
+      "name": "PUT CF_ACCESS_CLIENT_ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2740,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.github.com/repos/{{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}/actions/secrets/CF_ACCESS_CLIENT_SECRET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Mint GitHub App Token').item.json.data.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ encrypted_value: $('Encrypt Secrets (Pure-JS SealedBox)').item.json.encrypted_client_secret, key_id: $('Encrypt Secrets (Pure-JS SealedBox)').item.json.key_id }) }}",
+        "options": {}
+      },
+      "id": "put-client-secret",
+      "name": "PUT CF_ACCESS_CLIENT_SECRET",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2980,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://openbao.homelabb.cc/v1/kv/data/ansible/cf_access_leases/github/{{ $('Loop Over Repos').item.json.repo }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ data: { lease_id: $('Mint 720h CF Access Token').item.json.lease_id, orphan_accessor: $('Create 744h Orphan Token').first().json.auth.accessor, cf_token_id: $('Mint 720h CF Access Token').item.json.data.token_id || '', expires_at: $('Mint 720h CF Access Token').item.json.data.expires_at || '', rotated_at: new Date().toISOString() } }) }}",
+        "options": {}
+      },
+      "id": "record-lease-kv",
+      "name": "Record Lease in OpenBao KV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-prev-lease",
+              "leftValue": "={{ $('Read Previous Lease KV').item.json.data?.data?.lease_id || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-prev-lease",
+      "name": "Previous Lease Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "https://openbao.homelabb.cc/v1/sys/leases/revoke",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lease_id: $('Read Previous Lease KV').item.json.data.data.lease_id }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "revoke-prev-lease",
+      "name": "Revoke Previous CF Lease",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3700,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openbao.homelabb.cc/v1/auth/token/revoke-accessor",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Vault-Token",
+              "value": "={{ $('OpenBao JWT Login').first().json.auth.client_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ accessor: $('Read Previous Lease KV').item.json.data.data.orphan_accessor }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "revoke-prev-orphan",
+      "name": "Revoke Previous Orphan Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3940,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "repo-summary",
+              "name": "repo",
+              "value": "={{ $('Loop Over Repos').item.json.owner }}/{{ $('Loop Over Repos').item.json.repo }}",
+              "type": "string"
+            },
+            {
+              "id": "status-summary",
+              "name": "status",
+              "value": "rotated",
+              "type": "string"
+            },
+            {
+              "id": "expires-summary",
+              "name": "expires_at",
+              "value": "={{ $('Mint 720h CF Access Token').item.json.data.expires_at || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "rotation-summary",
+      "name": "Rotation Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4180,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Every 21 Days": {
+      "main": [
+        [
+          {
+            "node": "Target Repositories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Target Repositories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Target Repositories": {
+      "main": [
+        [
+          {
+            "node": "Authentik M2M Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authentik M2M Token": {
+      "main": [
+        [
+          {
+            "node": "OpenBao JWT Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenBao JWT Login": {
+      "main": [
+        [
+          {
+            "node": "Create 744h Orphan Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create 744h Orphan Token": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Repos": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Read Previous Lease KV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Previous Lease KV": {
+      "main": [
+        [
+          {
+            "node": "Mint 720h CF Access Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mint 720h CF Access Token": {
+      "main": [
+        [
+          {
+            "node": "Mint GitHub App Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mint GitHub App Token": {
+      "main": [
+        [
+          {
+            "node": "Get Repo Actions Public Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Repo Actions Public Key": {
+      "main": [
+        [
+          {
+            "node": "Encrypt Secrets (Pure-JS SealedBox)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encrypt Secrets (Pure-JS SealedBox)": {
+      "main": [
+        [
+          {
+            "node": "PUT CF_ACCESS_CLIENT_ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PUT CF_ACCESS_CLIENT_ID": {
+      "main": [
+        [
+          {
+            "node": "PUT CF_ACCESS_CLIENT_SECRET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PUT CF_ACCESS_CLIENT_SECRET": {
+      "main": [
+        [
+          {
+            "node": "Record Lease in OpenBao KV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Lease in OpenBao KV": {
+      "main": [
+        [
+          {
+            "node": "Previous Lease Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Previous Lease Exists?": {
+      "main": [
+        [
+          {
+            "node": "Revoke Previous CF Lease",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rotation Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke Previous CF Lease": {
+      "main": [
+        [
+          {
+            "node": "Revoke Previous Orphan Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke Previous Orphan Token": {
+      "main": [
+        [
+          {
+            "node": "Rotation Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rotation Summary": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "openbao"
+    },
+    {
+      "name": "cf-access"
+    },
+    {
+      "name": "github"
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 # by configure-authentik-m2m.yaml with openbao_machine set.
 - name: Install the machine policy definition for {{ openbao_machine.name }}
   ansible.builtin.template:
-    src: files/services/openbao/config/policies/authentik-machine.hcl
+    src: "files/services/openbao/config/policies/{{ openbao_machine.policy_template | default('authentik-machine.hcl') }}"
     dest: "{{ openbao_server_root }}/config/policies/{{ openbao_machine.policy }}.hcl"
     owner: root
     group: root
