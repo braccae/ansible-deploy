@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenBao secrets pod
+Wants=network-online.target
+After=network-online.target
+
+[Pod]
+PodName=openbao
+Network=host
+
+[Install]
+WantedBy=default.target

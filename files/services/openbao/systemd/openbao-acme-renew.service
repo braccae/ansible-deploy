@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew Let's Encrypt DNS-01 certificate for openbao.homelabb.cc
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/etc/openbao/scripts/openbao-acme-renew.sh

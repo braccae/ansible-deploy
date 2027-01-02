@@ -15,8 +15,8 @@ openbao_user: vault
 openbao_pki_root_dir: /root/openbao-seal-backup/pki
 openbao_pki_root_days: 3650
 openbao_pki_service_intermediate_days: 1095
-openbao_api_base_url: https://openbao.mesh.homelabb.cc/v1
-openbao_pki_server_host: the-freezer
+openbao_api_base_url: https://openbao.homelabb.cc/v1
+openbao_pki_server_host: openbao
 
 # --- pki-service intermediate --------------------------------------------
 # OpenBao holds the pki-service intermediate key; only its CSR leaves the
@@ -105,11 +105,11 @@ openbao_firewalld_rest_firewall_zone: public
 openbao_firewalld_mcp_source_addresses:
   - 10.8.10.236
   - 10.64.0.2
-openbao_firewalld_rest_address: "https://10.8.10.3:8200"
+openbao_firewalld_rest_address: "https://openbao.homelabb.cc"
 openbao_firewalld_rest_bootstrap_ca_src: files/services/openbao/config/ca.crt
 openbao_firewalld_rest_bootstrap_ca_remote: /run/openbao-firewalld-rest-enroll/bootstrap-ca.pem
 openbao_firewalld_rest_temp_dir: /run/openbao-firewalld-rest-enroll
-openbao_firewalld_rest_server_name: "openbao.mesh.homelabb.cc"
+openbao_firewalld_rest_server_name: "openbao.homelabb.cc"
 openbao_firewalld_rest_rotate_secret_ids: false
 openbao_firewalld_rest_force_reenroll: false
 openbao_firewalld_rest_enroll_version: 1

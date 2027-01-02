@@ -17,7 +17,7 @@
 #   proxy_caddy_mode       (prod)  image Caddyfile mode; prod uses the
 #                                    repo-managed prod.Caddyfile with Vault
 #                                    storage + CrowdSec
-#   proxy_openbao_addr     (https://10.8.10.3:8200) OpenBao listener
+#   proxy_openbao_addr     (https://openbao.homelabb.cc) OpenBao listener
 #   proxy_openbao_ca_path  (/config/openbao-ca.pem) CA path inside Caddy
 #   proxy_openbao_ca_src   (files/services/openbao/config/ca.crt) public CA
 #   proxy_prod_caddyfile_src (files/services/proxy/config/prod.Caddyfile)
